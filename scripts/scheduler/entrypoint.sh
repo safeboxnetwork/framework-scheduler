@@ -90,7 +90,7 @@ add_env REDIS_IMAGE "$REDIS_IMAGE"
 REDIS_VERSION=${REDIS_VERSION:-latest}
 add_env REDIS_VERSION "$REDIS_VERSION"
 
-VPN_PROXY_REPO==${VPN_PROXY_REPO:-wireguard-proxy}
+VPN_PROXY_REPO=${VPN_PROXY_REPO:-wireguard-proxy-client}
 add_env VPN_PROXY_REPO "$VPN_PROXY_REPO"
 
 SOURCE=${SOURCE:-user-config}
