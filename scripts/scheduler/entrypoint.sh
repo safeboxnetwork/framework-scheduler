@@ -1400,6 +1400,9 @@ execute_task() {
                         APP_TEMPLATE=$APP_DIR"/template.json"
                         TEMPLATE=$(cat $APP_TEMPLATE)
 
+						OLD_IFS="$IFS"
+						IFS='
+'
                         for LINE in $(cat $SERVICE_DIR/service-$DEPLOY_NAME.json | jq -rc '.containers[].ENVS[] ? | to_entries[]' 2>/dev/null); do
                             KEY=$(echo "$LINE" | jq -r .key)
                             VALUE=$(echo "$LINE" | jq -r .value)
@@ -1425,6 +1428,8 @@ execute_task() {
 
                         TEMPLATE=$(echo "$TEMPLATE" | base64 -w0)
                         JSON_TARGET=$(echo '{ "DATE": "'$DATE'", "STATUS": "0", "TEMPLATE": "'$TEMPLATE'" }' | jq -r . | base64 -w0)
+
+						IFS="$OLD_IFS"
 
                     elif [ "$DEPLOY_ACTION" == "deploy" ]; then
                         JSON_TARGET=""
