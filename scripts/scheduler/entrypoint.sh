@@ -1409,27 +1409,27 @@ execute_task() {
                             debug "$KEY: $VALUE"
                             # write ENV value from service files to template value by key name
                             #TEMPLATE=$(echo "$TEMPLATE" | jq -r '.fields |= map(.value = "'$VALUE'")')
-                            TEMPLATE=$(echo "$TEMPLATE" | jq -r '.fields |= map(if .key == "'$KEY'" then .value = "'$VALUE'" else . end)')
+                            TEMPLATE=$(echo "$TEMPLATE" | jq -r '.fields |= map(if .key == "'"$KEY"'" then .value = "'"$VALUE"'" else . end)')
                         done
                         # write ENV value from domain file to template value by key name
                         for LINE in $(cat $SERVICE_DIR/domain-$DEPLOY_NAME.json | jq -rc '.containers[].ENVS[] ? | to_entries[]' 2>/dev/null); do
                             KEY=$(echo "$LINE" | jq -r .key)
                             VALUE=$(echo "$LINE" | jq -r .value)
                             debug "$KEY: $VALUE"
-                            TEMPLATE=$(echo "$TEMPLATE" | jq -r '.fields |= map(if .key == "'$KEY'" then .value = "'$VALUE'" else . end)')
+                            TEMPLATE=$(echo "$TEMPLATE" | jq -r '.fields |= map(if .key == "'"$KEY"'" then .value = "'"$VALUE"'" else . end)')
                         done
                         # write ENV value from secret file to template value by key name
                         for LINE in $(cat $SECRET_DIR/$DEPLOY_NAME/$DEPLOY_NAME.json | jq -rc '.[] | to_entries[]' 2>/dev/null); do
                             KEY=$(echo "$LINE" | jq -r .key)
                             VALUE=$(echo "$LINE" | jq -r .value)
                             debug "$KEY: $VALUE"
-                            TEMPLATE=$(echo "$TEMPLATE" | jq -r '.fields |= map(if .key == "'$KEY'" then .value = "'$VALUE'" else . end)')
+                            TEMPLATE=$(echo "$TEMPLATE" | jq -r '.fields |= map(if .key == "'"$KEY"'" then .value = "'"$VALUE"'" else . end)')
                         done
 
-                        TEMPLATE=$(echo "$TEMPLATE" | base64 -w0)
-                        JSON_TARGET=$(echo '{ "DATE": "'$DATE'", "STATUS": "0", "TEMPLATE": "'$TEMPLATE'" }' | jq -r . | base64 -w0)
-
 						IFS="$OLD_IFS"
+
+                        TEMPLATE=$(echo "$TEMPLATE" | base64 -w0)
+                        JSON_TARGET=$(echo '{ "DATE": "'"$DATE"'", "STATUS": "0", "TEMPLATE": "'"$TEMPLATE"'" }' | jq -r . | base64 -w0)
 
                     elif [ "$DEPLOY_ACTION" == "deploy" ]; then
                         JSON_TARGET=""
