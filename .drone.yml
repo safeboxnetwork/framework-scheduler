@@ -9,6 +9,8 @@ trigger:
   event:
     - push
     - tag
+  branch:
+    - dev
 
 workspace:
   path: /drone/src
@@ -35,8 +37,6 @@ steps:
   - name: build multiarch from dev
     image: docker.io/owncloudci/drone-docker-buildx:4
     privileged: true
-    #environment:
-    #  DOCKER_PLUGIN_MIRROR: "https://mirror.dev.format.hu"
     settings:
       cache-from: [ "registry.dev.format.hu/framework-scheduler" ]
       registry: registry.dev.format.hu
@@ -53,3 +53,23 @@ steps:
     when:  
       event:
         - push
+  
+  - name: build multiarch from branch dev
+    image: docker.io/owncloudci/drone-docker-buildx:4
+    privileged: true
+    settings:
+      cache-from: [ "registry.dev.format.hu/framework-scheduler" ]
+      registry: registry.dev.format.hu
+      repo: registry.dev.format.hu/framework-scheduler
+      tags: dev
+      dockerfile: Dockerfile
+      username:
+        from_secret: dev-hu-registry-username
+      password: 
+        from_secret: dev-hu-registry-password
+      platforms:
+        - linux/amd64
+        - linux/arm64
+    when:  
+      branch:
+        - dev

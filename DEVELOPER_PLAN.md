@@ -4,7 +4,8 @@
 > `setup`/`service-exec` image and the one-shot `firewall` image with the Go
 > implementations from the `service-exec` and `firewall_containers` repositories.
 >
-> **Status:** Draft — verified against the current sources of all three repositories on 2026-12-15.
+> **Status:** Implemented on 2026-12-30, see [§6](#6-implementation-status). Sections 1–5 are the plan as
+> written, verified against the sources of all three repositories on 2026-12-15.
 > Verification results are marked `[verified <file>:<line>]`.
 
 ---
@@ -180,3 +181,104 @@ N1 and N2 are mandatory before the VPN postrouting/prerouting service files can 
 
 
 
+
+---
+
+## 6. Implementation status
+
+The topology of §1 is built. Not published: no git push, no registry push.
+
+### How it works
+
+- `Dockerfile` copies `/usr/local/bin/service-exec` from the image `SERVICE_EXEC_IMAGE`
+  (built from `service-exec/service-exec-go`). This answers §5.1.
+- `scripts/scheduler/service-exec.sh` runs that binary for every `$service_exec` call.
+- `create_framework_json` writes three containers into `service-framework.json`:
+  the scheduler, the webserver and `network-go` (host network and PID namespace,
+  `NET_ADMIN`, `SYS_ADMIN`, `SYS_PTRACE`, `--restart=unless-stopped`). The scheduler
+  entry carries `UPGRADE=true`, or a scheduler started from the file exits once
+  applications use `172.19.x` subnets.
+- `ensure_network_go` starts network-go at startup and before tasks which record rules.
+- `firewall-*.json` files are not rewritten: service-exec-go records their containers
+  as `networks.json` policies (§5.4: service-exec stays the only writer). This covers
+  the app templates, the VPN files, the remote access file and the `PRE_START` /
+  `POST_START` references of the system services. No `firewall` image is needed (§5.3).
+
+### Settings
+
+| Variable | Default | |
+|---|---|---|
+| `USE_SHELL_SERVICE_EXEC` | `false` | `true`: the `setup` and `firewall` images as before, no network-go |
+| `NETWORK_GO_IMAGE` | `network-go` | below `DOCKER_REGISTRY_URL` |
+| `NETWORK_GO_VERSION` | `GLOBAL_VERSION` | |
+| `FRAMEWORK_SCHEDULER_VERSION` | `latest` | |
+
+### Plan items
+
+| Item | State |
+|---|---|
+| S0.1–S0.3 | done in service-exec-go; `deploy` without `/scripts/service-deploy` is an error |
+| S1.1–S1.5 | done; the switch is `USE_SHELL_SERVICE_EXEC` |
+| N1–N5 | done in network-go (it owns its chains, so obsolete rules disappear) |
+| D3.1–D3.4 | done, as a container of `service-framework.json` instead of its own file |
+| F4.1–F4.4 | done by translating the firewall files, not by rewriting the flows. The startup replay of `firewall*.json` stays: it also migrates an existing installation |
+| U5.1–U5.3 | done. U5.4 (`managed_by` marker) not done: translated entries carry `origin` |
+
+### Fixed on the way
+
+- Upgrading from `service-framework.json` removed the only scheduler when it already
+  had the name in the file. The old one is now renamed first and removed only when
+  the new one runs.
+- Disabling remote access left the rule: the file was deleted before the background
+  `service-exec` read it. This happened with the shell setup too.
+- A replaced webserver can get another address, while `safebox-webserver` in the
+  hosts file kept the old one. The remote access rule now names the container, and
+  saving remote access records the current address.
+- The registry password is no longer printed with the `docker run` command of an
+  upgrade, nor repeated in `DOCKER_REGISTRY_ENVS`.
+
+### Before a release
+
+1. Publish `service-exec-go` as an image and set `SERVICE_EXEC_IMAGE` accordingly.
+   Without it the CI build of this repository fails.
+2. Publish `network-go` to the registry the installations use. Its CI publishes to
+   Docker Hub from `master` only.
+3. Release the three together: the scheduler needs both.
+
+### Limits
+
+- After switching an existing installation, rules which the shell script added to
+  `DOCKER-USER` stay until the host restarts; removing an application does not
+  remove them.
+- After switching back to the shell, the `NETGO-*` chains stay until the host restarts.
+- The smarthost domain settings take the webserver's address when remote access is
+  saved; after an upgrade it may have to be saved again (not tested).
+- `proxy-scheduler` was not changed. `check_certificates.sh` and
+  `check_proxy_state.sh` still run `$DOCKER_REGISTRY_URL/setup:latest`, the shell
+  service-exec, to start Let's Encrypt and to recreate the proxies. So the `setup`
+  image is still needed, and `firewall` containers of those service files run as
+  before: they add `DOCKER-USER` rules and do not update `networks.json`.
+- `upgrade.sh`, which nothing calls, still uses the shell setup.
+- The VPN rules were checked without a VPN tunnel.
+
+### Testing
+
+`test/e2e.sh` runs the whole platform in Docker-in-Docker: bootstrap, install,
+application deployment, firewall checks by connecting, two upgrades, a Docker
+restart, removal, remote access, migration, the VPN rules and the switch back.
+The test saves the remote access domain last, because that makes the proxy
+scheduler restart the proxies. Last full run: 64 passed, 0 failed (2026-12-30).
+
+Seen, not changed: the `settings` task reports `set_guard: not found`, and
+`setfacl -d -m o:65534:rw` at startup is rejected as invalid. Both happen without
+this change too.
+
+### Test server
+
+The test server (bootstrapped, no `install` run) has the Go setup, with the images
+tagged `go`: `framework-scheduler:go`, `network-go:go`, `service-exec-go:go`. Rules
+were checked there by connecting between temporary containers, including NAT inside
+a non-root container. The `:latest` images are still there for going back, the
+previous configuration is in `/root/safebox-go/backup/config-before-go.tgz` and the
+sources are in `/root/safebox-go`. The `go` tags exist only on that server, so the
+`PULL ERROR` lines in the log are expected.

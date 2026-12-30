@@ -34,7 +34,6 @@ if [ -n "$DOCKER_REGISTRY_USERNAME" ] && [ -n "$DOCKER_REGISTRY_PASSWORD" ]; the
     echo "Logging in to Docker registry $DOCKER_REGISTRY_URL"
     echo "$DOCKER_REGISTRY_PASSWORD" | docker login $DOCKER_REGISTRY_URL --username $DOCKER_REGISTRY_USERNAME --password-stdin
     DOCKER_REGISTRY_ENVS="--env DOCKER_REGISTRY_USERNAME=$DOCKER_REGISTRY_USERNAME --env DOCKER_REGISTRY_PASSWORD=$DOCKER_REGISTRY_PASSWORD"
-    add_env DOCKER_REGISTRY_ENVS "$DOCKER_REGISTRY_ENVS"
 
 else
     echo "No Docker registry credentials provided, skipping login."
@@ -64,6 +63,15 @@ FRAMEWORK_SCHEDULER_VERSION=${FRAMEWORK_SCHEDULER_VERSION:-latest}
 add_env FRAMEWORK_SCHEDULER_VERSION "$FRAMEWORK_SCHEDULER_VERSION"
 RUN_FORCE=${RUN_FORCE:-false}
 add_env RUN_FORCE "$RUN_FORCE"
+
+# "true" goes back to the shell script images "setup" and "firewall"
+USE_SHELL_SERVICE_EXEC=${USE_SHELL_SERVICE_EXEC:-false}
+add_env USE_SHELL_SERVICE_EXEC "$USE_SHELL_SERVICE_EXEC"
+NETWORK_GO_NAME="network-go"
+NETWORK_GO_IMAGE=${NETWORK_GO_IMAGE:-network-go}
+add_env NETWORK_GO_IMAGE "$NETWORK_GO_IMAGE"
+NETWORK_GO_VERSION=${NETWORK_GO_VERSION:-${GLOBAL_VERSION:-latest}}
+add_env NETWORK_GO_VERSION "$NETWORK_GO_VERSION"
 
 if [ "$DEBUG_MODE" == "true" ]; then
     DOCKER_START="--entrypoint=sh $DOCKER_REGISTRY_URL/$FRAMEWORK_SCHEDULER_IMAGE:$FRAMEWORK_SCHEDULER_VERSION -c 'sleep 86400'"
@@ -157,6 +165,11 @@ $VOLUME_MOUNTS \
  $DOCKER_REGISTRY_ENVS \
 $DOCKER_REGISTRY_URL$SETUP:$SETUP_VERSION"
 
+if [ "$USE_SHELL_SERVICE_EXEC" != "true" ]; then
+    # service-exec-go is part of this image, see service-exec.sh
+    service_exec="/scripts/service-exec.sh"
+fi
+
 DEBUG=1
 
 # writes debug message if DEBUG variable is set
@@ -184,6 +197,13 @@ create_firewall_from_template() {
     
     ACTION=$1
     ADDITIONAL=""
+    # network-go finds the running webserver by its name, at any address; the
+    # shell script only knows the hosts file
+    local TARGET="safebox-webserver"
+    if [ "$USE_SHELL_SERVICE_EXEC" != "true" ]; then
+        TARGET="$WEB_SERVER"
+    fi
+
     ADDITIONAL='"NAME": "firewall", "ROLES": "firewall", "NETWORK": "host", "SCALE": "0", "VOLUMES": [ { "SOURCE": "/etc/user/config/services", "DEST": "/services", "TYPE": "ro" }, { "SOURCE": "/etc/system/data/dns/hosts.local", "DEST": "/etc/dns/hosts.local", "TYPE": "ro" }, { "SOURCE": "/run", "DEST": "/run", "TYPE": "rw" }, { "SOURCE": "/var/run/docker.sock", "DEST": "/var/run/docker.sock", "TYPE": "rw" } ], "EXTRA": "--rm --privileged", "PRE_START": [], "DEPEND": [], "POST_START": [], "CMD": ""'
 
     echo '{
@@ -200,7 +220,7 @@ create_firewall_from_template() {
                 "ENVS": [
                     { "CHAIN": "DOCKER-USER" },
                     { "SOURCE": "smarthostbackend" },
-                    { "TARGET": "safebox-webserver" },
+                    { "TARGET": "'$TARGET'" },
                     { "TARGET_PORT": "8080" },
                     { "TYPE": "tcp" },
                     { "COMMENT": "proxy for safebox webserver" },
@@ -286,6 +306,18 @@ create_framework_dns_records() {
     if ! grep -q "safebox-webserver" /etc/system/data/dns/hosts.local; then
         FRAMEWORK_WEBSERVER_IP="$(echo "$FRAMEWORK_SCHEDULER_NETWORK_SUBNET" | cut -d '.' -f1-3).3"
         echo "$FRAMEWORK_WEBSERVER_IP safebox-webserver" >> /etc/system/data/dns/hosts.local
+    fi
+
+    # A replaced webserver can get another address: record the current one.
+    local WEB_CONTAINER="$(docker ps --format '{{.Names}}' | grep -E "^$WEB_SERVER(-[0-9a-f]{8})?\$" | head -1)"
+    if [ -n "$WEB_CONTAINER" ]; then
+        local WEB_IP="$(docker inspect --format "{{(index .NetworkSettings.Networks \"$FRAMEWORK_SCHEDULER_NETWORK\").IPAddress}}" $WEB_CONTAINER)"
+        if [ -n "$WEB_IP" ]; then
+            local HOSTS=/etc/system/data/dns/hosts.local
+            local UPDATED="$(awk '$2 != "safebox-webserver"' $HOSTS; echo "$WEB_IP safebox-webserver")"
+            # written in place: containers mount this file itself
+            echo "$UPDATED" >$HOSTS
+        fi
     fi
 
 }
@@ -904,6 +936,39 @@ create_framework_json() {
     ADDITIONAL=""
     ADDITIONAL='"EXTRA": "--label logging=promtail_user --label logging_jobname=containers --restart=always", "PRE_START": [], "DEPEND": [], "CMD": ""'
 
+    # A scheduler started from this file replaces the one of an installation,
+    # where applications use the subnet range: check_subnets must not stop it.
+    SCHEDULER_ENV=$(printf '%s' "$GLOBAL_ENV" | jq -c '. + [{"UPGRADE": "true"}]')
+
+    # network-go applies the rules in networks.json. It is the only privileged
+    # part, and it survives upgrades of the scheduler.
+    NETWORK_GO=""
+    if [ "$USE_SHELL_SERVICE_EXEC" != "true" ]; then
+        NETWORK_GO=', {
+      "IMAGE": "'$DOCKER_REGISTRY_URL'/'$NETWORK_GO_IMAGE':'$NETWORK_GO_VERSION'",
+      "NAME": "'$NETWORK_GO_NAME'",
+      "UPDATE": "true",
+      "MEMORY": "128M",
+      "NETWORK": "host",
+      "EXTRA": "--pid host --cap-add NET_ADMIN --cap-add SYS_ADMIN --cap-add SYS_PTRACE --label logging=promtail_user --label logging_jobname=containers --restart=unless-stopped",
+      "PRE_START": [], "DEPEND": [], "CMD": "",
+      "ENVS": [
+        { "NETWORKS_CONFIG_PATH": "/etc/user/config/networks.json" },
+        { "HOSTS_FILE_PATH": "/etc/system/data/dns/hosts.local" },
+        { "NETWORK_GO_LOG_PATH": "/etc/system/log/network-go/network-go.log" },
+        { "XTABLES_LOCKFILE": "/run/host/xtables.lock" }
+      ],
+      "VOLUMES": [
+        { "SOURCE": "/var/run/docker.sock", "DEST": "/var/run/docker.sock", "TYPE": "rw" },
+        { "SOURCE": "/run", "DEST": "/run/host", "TYPE": "rw" },
+        { "SOURCE": "USER_CONFIG", "DEST": "/etc/user/config", "TYPE": "rw" },
+        { "SOURCE": "SYSTEM_DATA", "DEST": "/etc/system/data", "TYPE": "ro" },
+        { "SOURCE": "SYSTEM_LOG", "DEST": "/etc/system/log", "TYPE": "rw" }
+      ],
+      "POST_START": []
+    }'
+    fi
+
     echo '{
   "main": {
     "SERVICE_NAME": "framework"
@@ -916,7 +981,7 @@ create_framework_json() {
       "MEMORY": "256M",
       "NETWORK": "'$FRAMEWORK_SCHEDULER_NETWORK'",
       '$ADDITIONAL',
-      "ENVS": '$GLOBAL_ENV',
+      "ENVS": '"$SCHEDULER_ENV"',
       '$ENTRYPOINT'
       "VOLUMES":[
         { "SOURCE": "SHARED",
@@ -974,10 +1039,43 @@ create_framework_json() {
         }
             ],
       "POST_START": []
-    }
+    }'"$NETWORK_GO"'
   ]
 }
   ' | jq -r . >/etc/user/config/services/service-framework.json
+}
+
+ensure_network_go() {
+
+    if [ "$USE_SHELL_SERVICE_EXEC" == "true" ]; then
+        # the shell script manages the rules itself
+        docker rm -f $NETWORK_GO_NAME >/dev/null 2>&1
+        return 0
+    fi
+    if [ -n "$(docker ps -q --filter "name=^/$NETWORK_GO_NAME\$" --filter status=running)" ]; then
+        return 0
+    fi
+    if [ ! -f $SERVICE_DIR/service-framework.json ]; then
+        return 1
+    fi
+    echo "Starting $NETWORK_GO_NAME"
+    docker rm -f $NETWORK_GO_NAME >/dev/null 2>&1
+    $service_exec service-framework.containers.$NETWORK_GO_NAME start
+}
+
+# The rules stay in place while the container is replaced.
+upgrade_network_go() {
+
+    if [ "$USE_SHELL_SERVICE_EXEC" != "true" ]; then
+        local IMAGE="$DOCKER_REGISTRY_URL/$NETWORK_GO_IMAGE:$NETWORK_GO_VERSION"
+        docker pull "$IMAGE" || true
+        if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "Image $IMAGE is not available, keeping the running $NETWORK_GO_NAME"
+            return 1
+        fi
+        docker rm -f $NETWORK_GO_NAME >/dev/null 2>&1
+    fi
+    ensure_network_go
 }
 
 check_update() {
@@ -1071,7 +1169,18 @@ check_update() {
 upgrade_scheduler() {
 
     if [ -f $SERVICE_DIR/service-framework.json ]; then
+        # The replacement takes over the name, which this container may have. It
+        # would count as "already running", and removing it would leave none.
+        local OWN_NAME="$(docker inspect --format '{{.Name}}' $HOSTNAME | tr -d '/')"
+        local RETIRING="$FRAMEWORK_SCHEDULER_NAME-retiring-$(head /dev/urandom | tr -dc '0-9' | head -c 6)"
+        docker rename $HOSTNAME $RETIRING
         $service_exec service-framework.containers.$FRAMEWORK_SCHEDULER_NAME start
+        if [ "$(docker inspect --format '{{.State.Running}}' $FRAMEWORK_SCHEDULER_NAME 2>/dev/null)" != "true" ]; then
+            echo "The new framework scheduler did not start, keeping this one"
+            docker rm -f $FRAMEWORK_SCHEDULER_NAME >/dev/null 2>&1
+            docker rename $HOSTNAME $OWN_NAME
+            return 1
+        fi
     else
         # # Upgrading framework scheduler
         debug "Upgrading framework scheduler..."
@@ -1100,7 +1209,8 @@ upgrade_scheduler() {
             --env UPGRADE=true \
             --env DOCKER_REGISTRY_URL=$DOCKER_REGISTRY_URL \
         $DOCKER_START"
-        echo "DOCKER RUN: $DOCKER_RUN"
+        # without the registry password, this goes to the container log
+        echo "DOCKER RUN: $(printf '%s' "$DOCKER_RUN" | sed -E "s/(PASSWORD=)('[^']*'|[^ ]*)/\1***/g")"
         eval "$DOCKER_RUN"
     fi
 }
@@ -1138,6 +1248,13 @@ execute_task() {
     if [ "$TASK_NAME" != "check_vpn" ]; then
         debug "TASK: $(echo $TASK_NAME | cut -d ':' -f1)"
     fi
+
+    # these tasks can record firewall rules
+    case "$TASK_NAME" in
+    install | deployment | settings | backup | upgrade | save_vpn | request_letsencrypt)
+        ensure_network_go
+        ;;
+    esac
 
     # checking sytem status
     SYSTEM_STATUS=$(ls /etc/user/config/services/*.json | grep -v service-framework.json)
@@ -1559,8 +1676,9 @@ execute_task() {
                     $service_exec domain-safebox start info &
                 else
                     create_remote_access_json "$REMOTE_ACCESS" "DELETE"
-                    $service_exec firewall-safebox start info &
-                    $service_exec domain-safebox start info &
+                    # not in the background: the files are removed right after
+                    $service_exec firewall-safebox start info
+                    $service_exec domain-safebox start info
                     rm $SERVICE_DIR/firewall-safebox.json
                     rm $SERVICE_DIR/domain-safebox.json
                 fi
@@ -1635,13 +1753,17 @@ execute_task() {
             echo "Upgrading service: webserver"
             upgrade webserver
 
+            echo "Upgrading network-go..."
+            upgrade_network_go
+
             echo "Upgrading framework scheduler..."
-            upgrade_scheduler
-            echo "Removing old framework scheduler container..."
-            JSON_TARGET=$(echo '{"DATE":"'$DATE'","STATUS":2,"VERSION":"'$VERSION'"}' | jq -r . | base64 -w0)
-            add_json_target $NAME
-            sleep 1
-            docker rm -f $HOSTNAME
+            if upgrade_scheduler; then
+                echo "Removing old framework scheduler container..."
+                JSON_TARGET=$(echo '{"DATE":"'$DATE'","STATUS":2,"VERSION":"'$VERSION'"}' | jq -r . | base64 -w0)
+                add_json_target $NAME
+                sleep 1
+                docker rm -f $HOSTNAME
+            fi
 
             JSON_TARGET="" # do not create upgrade.json
 
@@ -1670,7 +1792,7 @@ execute_task() {
 
 if [ -d /etc/user/config/services ]; then
     cd /etc/user/config/services
-    for FIREWALL in $(ls firewall*.json); do
+    for FIREWALL in $(ls firewall*.json 2>/dev/null); do
         $service_exec $FIREWALL start &
     done
 fi
@@ -1692,8 +1814,7 @@ fi
 
 VOL=$(check_volumes)
 if [ "$VOL" != "1" ]; then
-    upgrade_scheduler
-    docker rm -f $HOSTNAME
+    upgrade_scheduler && docker rm -f $HOSTNAME
 fi
 
 DF=$(check_dirs_and_files)
@@ -1702,6 +1823,8 @@ if [ "$DF" != "1" ]; then
     create_user_json
     create_framework_json
 fi
+
+ensure_network_go
 
 #RS=$(docker ps | grep redis-server)
 WS=$(docker ps | grep -o webserver)

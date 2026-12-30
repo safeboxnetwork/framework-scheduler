@@ -9,13 +9,18 @@
 #     cd /usr/src/redis/src && \
 #     make BUILD_TLS=yes MALLOC=libc redis-cli
 
+# service-exec-go, built from the service-exec repository (service-exec-go/Dockerfile)
+ARG SERVICE_EXEC_IMAGE=registry.dev.format.hu/service-exec-go:latest
+FROM ${SERVICE_EXEC_IMAGE} AS service-exec
+
 FROM alpine:latest
 
 # COPY --from=redis-source /usr/src/redis/src/redis-cli /usr/bin/redis-cli
 # RUN chmod +x /usr/bin/redis-cli
 
-RUN apk add --update --no-cache docker-cli wget curl dos2unix jq openssl git coreutils inotify-tools acl apache2-utils
+RUN apk add --update --no-cache wget curl dos2unix jq openssl git coreutils inotify-tools acl apache2-utils
 
+COPY --from=service-exec /usr/local/bin/service-exec /usr/local/bin/service-exec
 COPY templates/ /templates/
 COPY scripts/scheduler/*.sh /scripts/
 RUN find ./scripts -name "*.sh" | xargs dos2unix && find ./templates -name "*.json" | xargs dos2unix
