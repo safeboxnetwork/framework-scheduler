@@ -1,10 +1,10 @@
 #! /bin/sh
 
 cd /scripts
+. /scripts/docker-api.sh
 DEBUG_MODE=${DEBUG_MODE:-false}
 
 GLOBAL_ENV='[]'
-GLOBAL_ENV_ARGS=""
 
 add_env() {
     key="$1"
@@ -16,8 +16,6 @@ add_env() {
         --arg k "$key" \
         --arg v "$value" \
         '. += [{($k): $v}]')
-    GLOBAL_ENV_ARGS="${GLOBAL_ENV_ARGS}--env ${key}='${value}' \
-"
 }
 
 VERSION="1.2.4"
@@ -32,8 +30,7 @@ add_env DOCKER_REGISTRY_PASSWORD "$DOCKER_REGISTRY_PASSWORD"
 
 if [ -n "$DOCKER_REGISTRY_USERNAME" ] && [ -n "$DOCKER_REGISTRY_PASSWORD" ]; then
     echo "Logging in to Docker registry $DOCKER_REGISTRY_URL"
-    echo "$DOCKER_REGISTRY_PASSWORD" | docker login $DOCKER_REGISTRY_URL --username $DOCKER_REGISTRY_USERNAME --password-stdin
-    DOCKER_REGISTRY_ENVS="--env DOCKER_REGISTRY_USERNAME=$DOCKER_REGISTRY_USERNAME --env DOCKER_REGISTRY_PASSWORD=$DOCKER_REGISTRY_PASSWORD"
+    registry_login "$DOCKER_REGISTRY_URL" "$DOCKER_REGISTRY_USERNAME" "$DOCKER_REGISTRY_PASSWORD" && echo "Login Succeeded"
 
 else
     echo "No Docker registry credentials provided, skipping login."
@@ -64,22 +61,11 @@ add_env FRAMEWORK_SCHEDULER_VERSION "$FRAMEWORK_SCHEDULER_VERSION"
 RUN_FORCE=${RUN_FORCE:-false}
 add_env RUN_FORCE "$RUN_FORCE"
 
-# "true" goes back to the shell script images "setup" and "firewall"
-USE_SHELL_SERVICE_EXEC=${USE_SHELL_SERVICE_EXEC:-false}
-add_env USE_SHELL_SERVICE_EXEC "$USE_SHELL_SERVICE_EXEC"
 NETWORK_GO_NAME="network-go"
 NETWORK_GO_IMAGE=${NETWORK_GO_IMAGE:-network-go}
 add_env NETWORK_GO_IMAGE "$NETWORK_GO_IMAGE"
 NETWORK_GO_VERSION=${NETWORK_GO_VERSION:-${GLOBAL_VERSION:-latest}}
 add_env NETWORK_GO_VERSION "$NETWORK_GO_VERSION"
-
-if [ "$DEBUG_MODE" == "true" ]; then
-    DOCKER_START="--entrypoint=sh $DOCKER_REGISTRY_URL/$FRAMEWORK_SCHEDULER_IMAGE:$FRAMEWORK_SCHEDULER_VERSION -c 'sleep 86400'"
-    SET_DEBUG_MODE="--env DEBUG_MODE=true"
-else
-    DOCKER_START="$DOCKER_REGISTRY_URL/$FRAMEWORK_SCHEDULER_IMAGE:$FRAMEWORK_SCHEDULER_VERSION"
-    SET_DEBUG_MODE=""
-fi
 
 WEB_SERVER=${WEB_SERVER:-webserver}
 add_env WEB_SERVER "$WEB_SERVER"
@@ -121,20 +107,11 @@ add_env CURL_RETRIES "$CURL_RETRIES"
 SCHEDULER_SERVICEFILE_GENERATE_TEST=${SCHEDULER_SERVICEFILE_GENERATE_TEST:-false}
 add_env SCHEDULER_SERVICEFILE_GENERATE_TEST "$SCHEDULER_SERVICEFILE_GENERATE_TEST"
 
-if [[ -n "$DOCKER_REGISTRY_URL" && "$DOCKER_REGISTRY_URL" != "null" ]]; then
-    SETUP="/setup"
-else
-    SETUP="setup"
+if [ "$DOCKER_REGISTRY_URL" == "null" ]; then
     DOCKER_REGISTRY_URL=""
 fi
 
-SETUP_VERSION=${SETUP_VERSION:-$GLOBAL_VERSION}
-
-# $DNS_PATH \
-#$CA_FILE \
 DNS_DIR="/etc/system/data/dns"
-DNS="--env DNS_DIR=$DNS_DIR"
-DNS_PATH="--volume $DNS_DIR:/etc/system/data/dns:rw"
 HOST_FILE=$DNS_DIR"/hosts.local"
 mkdir -p $DNS_DIR
 touch $HOST_FILE
@@ -143,32 +120,10 @@ mkdir -p /etc/system/data/ssl/certs
 mkdir -p /etc/system/data/ssl/keys
 
 CA_PATH=/etc/system/data/ssl/certs
-CA="--env CA_PATH=$CA_PATH"
-CA_FILE="--volume $CA_PATH:$CA_PATH:ro"
 mkdir -p $CA_PATH
 
-VOLUME_MOUNTS="-v SYSTEM_DATA:/etc/system/data -v SYSTEM_CONFIG:/etc/system/config -v SYSTEM_LOG:/etc/system/log -v USER_DATA:/etc/user/data -v USER_CONFIG:/etc/user/config -v USER_SECRET:/etc/user/secret"
-
-service_exec="docker run --rm \
-$DNS \
-$CA \
--w /etc/user/config/services/ \
-$VOLUME_MOUNTS \
--v /var/run/docker.sock:/var/run/docker.sock \
---env VOLUME_MOUNTS="$(echo $VOLUME_MOUNTS | base64 -w0)" \
---env DOCKER_REGISTRY_URL=$DOCKER_REGISTRY_URL \
---env SETUP_VERSION=$SETUP_VERSION \
---env GLOBAL_VERSION=$GLOBAL_VERSION \
---env HOST_FILE=$HOST_FILE \
--w /etc/user/config/services/ \
- $SET_DEBUG_MODE \
- $DOCKER_REGISTRY_ENVS \
-$DOCKER_REGISTRY_URL$SETUP:$SETUP_VERSION"
-
-if [ "$USE_SHELL_SERVICE_EXEC" != "true" ]; then
-    # service-exec-go is part of this image, see service-exec.sh
-    service_exec="/scripts/service-exec.sh"
-fi
+# service-exec-go is part of this image, see service-exec.sh
+service_exec="/scripts/service-exec.sh"
 
 DEBUG=1
 
@@ -197,12 +152,8 @@ create_firewall_from_template() {
     
     ACTION=$1
     ADDITIONAL=""
-    # network-go finds the running webserver by its name, at any address; the
-    # shell script only knows the hosts file
-    local TARGET="safebox-webserver"
-    if [ "$USE_SHELL_SERVICE_EXEC" != "true" ]; then
-        TARGET="$WEB_SERVER"
-    fi
+    # network-go finds the running webserver by its name, at any address
+    local TARGET="$WEB_SERVER"
 
     ADDITIONAL='"NAME": "firewall", "ROLES": "firewall", "NETWORK": "host", "SCALE": "0", "VOLUMES": [ { "SOURCE": "/etc/user/config/services", "DEST": "/services", "TYPE": "ro" }, { "SOURCE": "/etc/system/data/dns/hosts.local", "DEST": "/etc/dns/hosts.local", "TYPE": "ro" }, { "SOURCE": "/run", "DEST": "/run", "TYPE": "rw" }, { "SOURCE": "/var/run/docker.sock", "DEST": "/var/run/docker.sock", "TYPE": "rw" } ], "EXTRA": "--rm --privileged", "PRE_START": [], "DEPEND": [], "POST_START": [], "CMD": ""'
 
@@ -309,9 +260,9 @@ create_framework_dns_records() {
     fi
 
     # A replaced webserver can get another address: record the current one.
-    local WEB_CONTAINER="$(docker ps --format '{{.Names}}' | grep -E "^$WEB_SERVER(-[0-9a-f]{8})?\$" | head -1)"
+    local WEB_CONTAINER="$(container_list 0 .name | grep -E "^$WEB_SERVER(-[0-9a-f]{8})?\$" | head -1)"
     if [ -n "$WEB_CONTAINER" ]; then
-        local WEB_IP="$(docker inspect --format "{{(index .NetworkSettings.Networks \"$FRAMEWORK_SCHEDULER_NETWORK\").IPAddress}}" $WEB_CONTAINER)"
+        local WEB_IP="$(container_get $WEB_CONTAINER ".NetworkSettings.Networks[\"$FRAMEWORK_SCHEDULER_NETWORK\"].IPAddress // empty")"
         if [ -n "$WEB_IP" ]; then
             local HOSTS=/etc/system/data/dns/hosts.local
             local UPDATED="$(awk '$2 != "safebox-webserver"' $HOSTS; echo "$WEB_IP safebox-webserver")"
@@ -725,13 +676,13 @@ remove_additionals() {
     VOLUMES=$(cat $SERVICE_DIR/service-$NAME.json | jq -r '[.containers[] | select(has("VOLUMES")) | .VOLUMES[] | select(.SHARED != "true") | .SOURCE] | unique[]' | grep -vE 'USER|SYSTEM')
 
     # stop service
-    # force - remove stopped container, docker rm
+    # force: also removes the stopped containers
     debug "$service_exec service-$NAME.json stop force dns-remove"
     $service_exec service-$NAME.json stop force dns-remove
 
     for VOLUME in $(echo $VOLUMES | grep -vE 'USER|SYSTEM|SHARED'); do
         if [ "$(echo $VOLUME | cut -d '/' -f1)" ]; then
-            docker volume rm $VOLUME
+            volume_remove $VOLUME
             debug "deleted volume: $VOLUME"
 
         fi
@@ -776,7 +727,7 @@ check_volumes() {
 
     RET=1
     if [ ! -d "/var/tmp/shared" ]; then
-        docker volume create SHARED
+        volume_create SHARED
         RET=0
     else
         rm -rf /var/tmp/shared/input/*
@@ -784,27 +735,27 @@ check_volumes() {
     fi
 
     if [ ! -d "/etc/system/data/" ]; then
-        docker volume create SYSTEM_DATA
+        volume_create SYSTEM_DATA
         RET=0
     fi
     if [ ! -d "/etc/system/config/" ]; then
-        docker volume create SYSTEM_CONFIG
+        volume_create SYSTEM_CONFIG
         RET=0
     fi
     if [ ! -d "/etc/system/log/" ]; then
-        docker volume create SYSTEM_LOG
+        volume_create SYSTEM_LOG
         RET=0
     fi
     if [ ! -d "/etc/user/data/" ]; then
-        docker volume create USER_DATA
+        volume_create USER_DATA
         RET=0
     fi
     if [ ! -d "/etc/user/config/" ]; then
-        docker volume create USER_CONFIG
+        volume_create USER_CONFIG
         RET=0
     fi
     if [ ! -d "/etc/user/secret/" ]; then
-        docker volume create USER_SECRET
+        volume_create USER_SECRET
         RET=0
     fi
     echo $RET
@@ -856,9 +807,9 @@ check_dirs_and_files() {
 check_subnets() {
 
     RET=1
-    SUBNETS=$(for ALL in $(docker network ls | grep bridge | awk '{print $1}'); do docker network inspect $ALL --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'; done)
+    SUBNETS=$(network_list 'select(.Driver == "bridge") | .IPAM.Config[]?.Subnet')
     RES=$(echo "$SUBNETS" | grep "172.19.")
-    if [ "$RES" != "" ] && [ -n "$(docker network ls | grep framework-network)" ]; then
+    if [ "$RES" != "" ] && [ -n "$(network_list .Name | grep framework-network)" ]; then
         for R in $RES; do
             NUMBER=$(echo $R | cut -d '.' -f3)
             if [[ $NUMBER -ge 0 && $NUMBER -le 254 ]]; then
@@ -878,11 +829,11 @@ check_framework_scheduler_status() {
         RET=0
     else
         desired_subnet=$FRAMEWORK_SCHEDULER_NETWORK_SUBNET
-        existing_subnets=$(docker network inspect $(docker network ls -q) --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')
+        existing_subnets=$(network_list '.IPAM.Config[]?.Subnet')
 
         # Check if the desired subnet is in the list of existing subnets
         if echo "$existing_subnets" | grep -q "$desired_subnet"; then
-            if [ "$(docker network inspect $FRAMEWORK_SCHEDULER_NETWORK --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')" != "$FRAMEWORK_SCHEDULER_NETWORK_SUBNET" ]; then
+            if [ "$(network_get $FRAMEWORK_SCHEDULER_NETWORK '[.IPAM.Config[]?.Subnet] | join("")')" != "$FRAMEWORK_SCHEDULER_NETWORK_SUBNET" ]; then
                 RET=0
             fi
         else
@@ -942,9 +893,7 @@ create_framework_json() {
 
     # network-go applies the rules in networks.json. It is the only privileged
     # part, and it survives upgrades of the scheduler.
-    NETWORK_GO=""
-    if [ "$USE_SHELL_SERVICE_EXEC" != "true" ]; then
-        NETWORK_GO=', {
+    NETWORK_GO=', {
       "IMAGE": "'$DOCKER_REGISTRY_URL'/'$NETWORK_GO_IMAGE':'$NETWORK_GO_VERSION'",
       "NAME": "'$NETWORK_GO_NAME'",
       "UPDATE": "true",
@@ -967,7 +916,6 @@ create_framework_json() {
       ],
       "POST_START": []
     }'
-    fi
 
     echo '{
   "main": {
@@ -1047,34 +995,27 @@ create_framework_json() {
 
 ensure_network_go() {
 
-    if [ "$USE_SHELL_SERVICE_EXEC" == "true" ]; then
-        # the shell script manages the rules itself
-        docker rm -f $NETWORK_GO_NAME >/dev/null 2>&1
-        return 0
-    fi
-    if [ -n "$(docker ps -q --filter "name=^/$NETWORK_GO_NAME\$" --filter status=running)" ]; then
+    if [ "$(container_get $NETWORK_GO_NAME .State.Status)" == "running" ]; then
         return 0
     fi
     if [ ! -f $SERVICE_DIR/service-framework.json ]; then
         return 1
     fi
     echo "Starting $NETWORK_GO_NAME"
-    docker rm -f $NETWORK_GO_NAME >/dev/null 2>&1
+    container_remove $NETWORK_GO_NAME
     $service_exec service-framework.containers.$NETWORK_GO_NAME start
 }
 
 # The rules stay in place while the container is replaced.
 upgrade_network_go() {
 
-    if [ "$USE_SHELL_SERVICE_EXEC" != "true" ]; then
-        local IMAGE="$DOCKER_REGISTRY_URL/$NETWORK_GO_IMAGE:$NETWORK_GO_VERSION"
-        docker pull "$IMAGE" || true
-        if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-            echo "Image $IMAGE is not available, keeping the running $NETWORK_GO_NAME"
-            return 1
-        fi
-        docker rm -f $NETWORK_GO_NAME >/dev/null 2>&1
+    local IMAGE="$DOCKER_REGISTRY_URL/$NETWORK_GO_IMAGE:$NETWORK_GO_VERSION"
+    image_pull "$IMAGE" || true
+    if ! image_exists "$IMAGE"; then
+        echo "Image $IMAGE is not available, keeping the running $NETWORK_GO_NAME"
+        return 1
     fi
+    container_remove $NETWORK_GO_NAME
     ensure_network_go
 }
 
@@ -1125,11 +1066,8 @@ check_update() {
         CURL_DIGEST='curl -s -I '"$TOKEN_HEADER"' -H "Accept: application/vnd.oci.image.index.v1+json" '"$REMOTE_URL"' | grep -i Docker-Content-Digest | cut -d " " -f2 | tr -d "\r\n"'
         digest=$(eval $CURL_DIGEST)
 
-        #debug "docker images -q --no-trunc $REPOSITORY_URL/$TEMP_IMAGE:$TEMP_VERSION";
-        #local_digest=$(docker images -q --no-trunc $REPOSITORY_URL/$TEMP_IMAGE:$TEMP_VERSION)
-        debug "docker image inspect $IMAGE --format '{{index .RepoDigests 0}}' | cut -d '@' -f2"
         # Digest for the whole manifest, which includes all architectures.
-        local_digest=$(docker image inspect $IMAGE --format '{{index .RepoDigests 0}}' | cut -d '@' -f2)
+        local_digest=$(image_digest $IMAGE)
 
         debug "REMOTE DIGEST: $digest"
         debug "LOCAL DIGEST: $local_digest"
@@ -1137,15 +1075,6 @@ check_update() {
         if [ "$digest" != "$local_digest" ]; then
             echo "Update available. You can execute update command..."
             UPDATE="1"
-            #DOCKER_PULL="docker pull $REPOSITORY_URL/$TEMP_IMAGE:$TEMP_VERSION"
-            #eval $DOCKER_PULL
-            #STATUS=$?
-            #debug "PULL STATUS: $STATUS"
-            #if [ $STATUS != 0 ] ; then # Exit status of last task
-            #	echo "PULL ERROR: $DOCKER_PULL no any new image accessible in registry $REPOSITORY_URL";
-            #else
-            #	UPDATE="1";
-            #fi
         else
             UPDATE="0"
             echo "Already up to date. Nothing to do."
@@ -1154,12 +1083,11 @@ check_update() {
         debug "$REMOTE_URL not accessible, http error code: $CURL_CHECK_CODE"
 
         echo "Force image pull has started without digest check..."
-        DOCKER_PULL="docker pull $IMAGE"
-        eval $DOCKER_PULL
+        image_pull "$IMAGE"
         STATUS=$?
         debug "PULL STATUS: $STATUS"
         if [ $STATUS != 0 ]; then # Exit status of last task
-            echo "PULL ERROR: $DOCKER_PULL no any new image accessible in registry $REPOSITORY_URL"
+            echo "PULL ERROR: $IMAGE no any new image accessible in registry $REPOSITORY_URL"
         else
             UPDATE="1"
         fi
@@ -1171,47 +1099,53 @@ upgrade_scheduler() {
     if [ -f $SERVICE_DIR/service-framework.json ]; then
         # The replacement takes over the name, which this container may have. It
         # would count as "already running", and removing it would leave none.
-        local OWN_NAME="$(docker inspect --format '{{.Name}}' $HOSTNAME | tr -d '/')"
+        local OWN_NAME="$(container_get $HOSTNAME '.Name | ltrimstr("/")')"
         local RETIRING="$FRAMEWORK_SCHEDULER_NAME-retiring-$(head /dev/urandom | tr -dc '0-9' | head -c 6)"
-        docker rename $HOSTNAME $RETIRING
+        container_rename $HOSTNAME $RETIRING
         $service_exec service-framework.containers.$FRAMEWORK_SCHEDULER_NAME start
-        if [ "$(docker inspect --format '{{.State.Running}}' $FRAMEWORK_SCHEDULER_NAME 2>/dev/null)" != "true" ]; then
+        if [ "$(container_get $FRAMEWORK_SCHEDULER_NAME .State.Running)" != "true" ]; then
             echo "The new framework scheduler did not start, keeping this one"
-            docker rm -f $FRAMEWORK_SCHEDULER_NAME >/dev/null 2>&1
-            docker rename $HOSTNAME $OWN_NAME
+            container_remove $FRAMEWORK_SCHEDULER_NAME
+            container_rename $HOSTNAME $OWN_NAME
             return 1
         fi
     else
         # # Upgrading framework scheduler
         debug "Upgrading framework scheduler..."
-        docker pull "$DOCKER_REGISTRY_URL/$FRAMEWORK_SCHEDULER_IMAGE:$FRAMEWORK_SCHEDULER_VERSION" 2>/dev/null
+        local IMAGE="$DOCKER_REGISTRY_URL/$FRAMEWORK_SCHEDULER_IMAGE:$FRAMEWORK_SCHEDULER_VERSION"
+        image_pull "$IMAGE" >/dev/null 2>&1
 
         FRAMEWORK_SCHEDULER_NAME="$FRAMEWORK_SCHEDULER_NAME-$(head /dev/urandom | tr -dc '0-9' | head -c 6)"
 
-        DOCKER_RUN="docker run -d \
-            -w /etc/user/config/services/ \
-            -v SHARED:/var/tmp/shared \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            -v SYSTEM_DATA:/etc/system/data \
-            -v SYSTEM_CONFIG:/etc/system/config \
-            -v SYSTEM_LOG:/etc/system/log \
-            -v USER_DATA:/etc/user/data \
-            -v USER_CONFIG:/etc/user/config \
-            -v USER_SECRET:/etc/user/secret \
-            --restart=always \
-            --name $FRAMEWORK_SCHEDULER_NAME \
-            $GLOBAL_ENV_ARGS \
-            $DOCKER_REGISTRY_ENVS \
-            $SET_DEBUG_MODE \
-            --env WEBSERVER_PORT=$WEBSERVER_PORT \
-            --network $FRAMEWORK_SCHEDULER_NETWORK \
-            --env RUN_FORCE=$RUN_FORCE \
-            --env UPGRADE=true \
-            --env DOCKER_REGISTRY_URL=$DOCKER_REGISTRY_URL \
-        $DOCKER_START"
-        # without the registry password, this goes to the container log
-        echo "DOCKER RUN: $(printf '%s' "$DOCKER_RUN" | sed -E "s/(PASSWORD=)('[^']*'|[^ ]*)/\1***/g")"
-        eval "$DOCKER_RUN"
+        # the settings of this installation, then what the new scheduler needs;
+        # they contain the registry password, so nothing of it is printed
+        local CONFIG=$(printf '%s' "$GLOBAL_ENV" | jq -c \
+            --arg image "$IMAGE" --arg network "$FRAMEWORK_SCHEDULER_NETWORK" --arg port "$WEBSERVER_PORT" \
+            --arg force "$RUN_FORCE" --arg url "$DOCKER_REGISTRY_URL" --arg debug "$DEBUG_MODE" '
+            (add + {WEBSERVER_PORT: $port, RUN_FORCE: $force, UPGRADE: "true", DOCKER_REGISTRY_URL: $url}
+                + (if $debug == "true" then {DEBUG_MODE: "true"} else {} end)) as $env
+            | {
+                Image: $image,
+                WorkingDir: "/etc/user/config/services/",
+                Env: ($env | to_entries | map("\(.key)=\(.value)")),
+                HostConfig: {
+                    Binds: [
+                        "SHARED:/var/tmp/shared",
+                        "/var/run/docker.sock:/var/run/docker.sock",
+                        "SYSTEM_DATA:/etc/system/data",
+                        "SYSTEM_CONFIG:/etc/system/config",
+                        "SYSTEM_LOG:/etc/system/log",
+                        "USER_DATA:/etc/user/data",
+                        "USER_CONFIG:/etc/user/config",
+                        "USER_SECRET:/etc/user/secret"
+                    ],
+                    RestartPolicy: {Name: "always"},
+                    NetworkMode: $network
+                }
+            }
+            + (if $debug == "true" then {Entrypoint: ["sh"], Cmd: ["-c", "sleep 86400"]} else {} end)')
+        echo "Starting $FRAMEWORK_SCHEDULER_NAME from $IMAGE"
+        container_run $FRAMEWORK_SCHEDULER_NAME "$CONFIG"
     fi
 }
 
@@ -1341,7 +1275,7 @@ execute_task() {
 
                 CON_IDS=""
                 for CONTAINER_NAME in $CONTAINER_NAMES; do
-                    CON_ID=$(docker ps -a --format '{{.ID}} {{.Names}}' | grep -E " $CONTAINER_NAME(-|$)" | awk '{print $1}')
+                    CON_ID=$(container_list 1 '"\(.Id[0:12]) \(.name)"' | grep -E " $CONTAINER_NAME(-|$)" | awk '{print $1}')
                     CON_IDS=$CON_IDS" "$CON_ID
 
                 done
@@ -1352,10 +1286,9 @@ execute_task() {
                     if [ "$CONTAINERS" != "" ]; then
                         CONTAINERS=$CONTAINERS"|"
                     fi
-                    CONTAINERS="$CONTAINERS"$(docker ps -a --format "{{.Names}}#{{.Image}}#{{.Status}}" --filter "id=$CON_ID")
+                    CONTAINERS="$CONTAINERS"$(container_list 1 "select(.Id | startswith(\"$CON_ID\")) | \"\(.name)#\(.image)#\(.Status)\"")
                 done
 
-                #RESULT=$(echo "$CONTAINERS" | base64 -w0);
                 SERVICES=$SERVICES$SEP'"'$SERVICE_NAME'": {"content": "'$CONTENT'", "running": "'$CONTAINERS'"}'
             fi
         done
@@ -1387,7 +1320,7 @@ execute_task() {
 
                     CON_IDS=""
                     for CONTAINER_NAME in $CONTAINER_NAMES; do
-                        CON_ID=$(docker ps -a --format '{{.ID}} {{.Names}}' | grep -E " $CONTAINER_NAME(-|$)" | awk '{print $1}')
+                        CON_ID=$(container_list 1 '"\(.Id[0:12]) \(.name)"' | grep -E " $CONTAINER_NAME(-|$)" | awk '{print $1}')
                         CON_IDS=$CON_IDS" "$CON_ID
 
                     done
@@ -1398,10 +1331,9 @@ execute_task() {
                         if [ "$CONTAINERS" != "" ]; then
                             CONTAINERS=$CONTAINERS"|"
                         fi
-                        CONTAINERS="$CONTAINERS"$(docker ps -a --format "{{.Names}}#{{.Image}}#{{.Status}}" --filter "id=$CON_ID")
+                        CONTAINERS="$CONTAINERS"$(container_list 1 "select(.Id | startswith(\"$CON_ID\")) | \"\(.name)#\(.image)#\(.Status)\"")
                     done
 
-                    #RESULT=$(echo "$CONTAINERS" | base64 -w0);
                     SERVICES=$SERVICES$SEP'"'$SERVICE_NAME'": {"content": "'$CONTENT'", "running": "'$CONTAINERS'"}'
                 fi
             fi
@@ -1440,7 +1372,6 @@ execute_task() {
                         fi
                     fi
                 done
-                #RESULT=$(echo "$CONTAINERS" | base64 -w0);
                 SERVICES=$SERVICES$SEP'"'$SERVICE_NAME'": {"uptodate": "'$UPTODATE_CONTAINERS'", "update": "'$UPDATE_CONTAINERS'", "error": "'$ERROR_CONTAINERS'"}'
             fi
         done
@@ -1604,7 +1535,7 @@ execute_task() {
         VPN_STATUS="0"
         VPN_RESULT=""
         if [ -f $SECRET_DIR/vpn-proxy/wg0.conf ]; then
-            CONTAINERS=$(docker ps -a --format '{{.Names}} {{.Status}}' | grep -w wireguardproxy)
+            CONTAINERS=$(container_list 1 '"\(.name) \(.Status)"' | grep -w wireguardproxy)
             if [ "$CONTAINERS" != "" ]; then
                 UP=$(echo $CONTAINERS | grep -w 'Up')
                 if [ "$UP" != "" ]; then
@@ -1642,7 +1573,7 @@ execute_task() {
         JSON_TARGET=$(echo '{ "DATE": "'$DATE'", "STATUS": "1", "RESULT": "'$VPN_RESULT'" }' | jq -r . | base64 -w0)
 
     elif [ "$TASK_NAME" == "containers" ]; then # not in use
-        CONTAINERS=$(docker ps -a --format '{{.Names}} {{.Status}}' | grep -v framework-scheduler)
+        CONTAINERS=$(container_list 1 '"\(.name) \(.Status)"' | grep -v framework-scheduler)
         RESULT=$(echo "$CONTAINERS" | base64 -w0)
         JSON_TARGET=$(echo '{ "DATE": "'$DATE'", "RESULT": "'$RESULT'" }' | jq -r . | base64 -w0)
 
@@ -1762,18 +1693,15 @@ execute_task() {
                 JSON_TARGET=$(echo '{"DATE":"'$DATE'","STATUS":2,"VERSION":"'$VERSION'"}' | jq -r . | base64 -w0)
                 add_json_target $NAME
                 sleep 1
-                docker rm -f $HOSTNAME
+                container_remove $HOSTNAME
             fi
 
             JSON_TARGET="" # do not create upgrade.json
 
-            #CONTAINERS=$(docker ps -a --format '{{.Names}} {{.Status}}' | grep -E 'framework-scheduler|webserver')
         else
             echo "Upgrading service: $NAME"
             upgrade "$NAME"
-            #CONTAINERS=$(docker ps -a --format '{{.Names}} {{.Status}}' | grep -w "$NAME")
         fi
-        #RESULT=$(echo "$CONTAINERS" | base64 -w0)
         sh /scripts/check_pid.sh "$PID" "$SHARED" "$TASK_NAME-$NAME" "$DATE" "$DEBUG" &
     fi
 
@@ -1809,12 +1737,12 @@ if [ "$SN" != "1" ]; then
 fi
 STATUS=$(check_framework_scheduler_status $HOSTNAME)
 if [ "$STATUS" != "1" ]; then
-    docker network create $FRAMEWORK_SCHEDULER_NETWORK --subnet $FRAMEWORK_SCHEDULER_NETWORK_SUBNET
+    network_create $FRAMEWORK_SCHEDULER_NETWORK $FRAMEWORK_SCHEDULER_NETWORK_SUBNET
 fi
 
 VOL=$(check_volumes)
 if [ "$VOL" != "1" ]; then
-    upgrade_scheduler && docker rm -f $HOSTNAME
+    upgrade_scheduler && container_remove $HOSTNAME
 fi
 
 DF=$(check_dirs_and_files)
@@ -1826,8 +1754,7 @@ fi
 
 ensure_network_go
 
-#RS=$(docker ps | grep redis-server)
-WS=$(docker ps | grep -o webserver)
+WS=$(container_list 0 .name | grep -o webserver)
 
 if [ "$WS" == "" ] && [ ! -f $SHARED/output/upgrade-framework.json ]; then
     # START SERVICES

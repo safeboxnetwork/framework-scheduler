@@ -186,13 +186,19 @@ N1 and N2 are mandatory before the VPN postrouting/prerouting service files can 
 
 ## 6. Implementation status
 
-The topology of §1 is built. Not published: no git push, no registry push.
+The topology of §1 is built.
 
 ### How it works
 
 - `Dockerfile` copies `/usr/local/bin/service-exec` from the image `SERVICE_EXEC_IMAGE`
   (built from `service-exec/service-exec-go`). This answers §5.1.
 - `scripts/scheduler/service-exec.sh` runs that binary for every `$service_exec` call.
+- Neither image contains the `docker` command. The scripts use the Engine API through
+  `scripts/scheduler/docker-api.sh` (`curl` and `jq`); service-exec-go has its own
+  client, which translates the `docker run` options of the service files.
+- There is no switch back to the shell version: `USE_SHELL_SERVICE_EXEC`, the
+  `setup` command line and `upgrade.sh` were removed. An installation which has the
+  variable set ignores it.
 - `create_framework_json` writes three containers into `service-framework.json`:
   the scheduler, the webserver and `network-go` (host network and PID namespace,
   `NET_ADMIN`, `SYS_ADMIN`, `SYS_PTRACE`, `--restart=unless-stopped`). The scheduler
@@ -208,7 +214,6 @@ The topology of §1 is built. Not published: no git push, no registry push.
 
 | Variable | Default | |
 |---|---|---|
-| `USE_SHELL_SERVICE_EXEC` | `false` | `true`: the `setup` and `firewall` images as before, no network-go |
 | `NETWORK_GO_IMAGE` | `network-go` | below `DOCKER_REGISTRY_URL` |
 | `NETWORK_GO_VERSION` | `GLOBAL_VERSION` | |
 | `FRAMEWORK_SCHEDULER_VERSION` | `latest` | |
@@ -218,7 +223,7 @@ The topology of §1 is built. Not published: no git push, no registry push.
 | Item | State |
 |---|---|
 | S0.1–S0.3 | done in service-exec-go; `deploy` without `/scripts/service-deploy` is an error |
-| S1.1–S1.5 | done; the switch is `USE_SHELL_SERVICE_EXEC` |
+| S1.1–S1.5 | done; the shell version was removed |
 | N1–N5 | done in network-go (it owns its chains, so obsolete rules disappear) |
 | D3.1–D3.4 | done, as a container of `service-framework.json` instead of its own file |
 | F4.1–F4.4 | done by translating the firewall files, not by rewriting the flows. The startup replay of `firewall*.json` stays: it also migrates an existing installation |
@@ -234,15 +239,16 @@ The topology of §1 is built. Not published: no git push, no registry push.
 - A replaced webserver can get another address, while `safebox-webserver` in the
   hosts file kept the old one. The remote access rule now names the container, and
   saving remote access records the current address.
-- The registry password is no longer printed with the `docker run` command of an
-  upgrade, nor repeated in `DOCKER_REGISTRY_ENVS`.
+- The registry password is no longer printed when an upgrade starts the new
+  scheduler, nor repeated in `DOCKER_REGISTRY_ENVS`.
 
 ### Before a release
 
-1. Publish `service-exec-go` as an image and set `SERVICE_EXEC_IMAGE` accordingly.
-   Without it the CI build of this repository fails.
-2. Publish `network-go` to the registry the installations use. Its CI publishes to
-   Docker Hub from `master` only.
+1. Build and publish `service-exec-go` first. The scheduler image copies its
+   binary, and a binary which still runs `docker` cannot work in it.
+2. Publish the current `network-go` to the registry the installations use, under
+   the version they ask for (`NETWORK_GO_VERSION`). `network-go:latest` in the
+   development registry was built on 2026-06-17 and is the old daemon.
 3. Release the three together: the scheduler needs both.
 
 ### Limits
@@ -250,7 +256,6 @@ The topology of §1 is built. Not published: no git push, no registry push.
 - After switching an existing installation, rules which the shell script added to
   `DOCKER-USER` stay until the host restarts; removing an application does not
   remove them.
-- After switching back to the shell, the `NETGO-*` chains stay until the host restarts.
 - The smarthost domain settings take the webserver's address when remote access is
   saved; after an upgrade it may have to be saved again (not tested).
 - `proxy-scheduler` was not changed. `check_certificates.sh` and
@@ -258,16 +263,16 @@ The topology of §1 is built. Not published: no git push, no registry push.
   service-exec, to start Let's Encrypt and to recreate the proxies. So the `setup`
   image is still needed, and `firewall` containers of those service files run as
   before: they add `DOCKER-USER` rules and do not update `networks.json`.
-- `upgrade.sh`, which nothing calls, still uses the shell setup.
 - The VPN rules were checked without a VPN tunnel.
 
 ### Testing
 
-`test/e2e.sh` runs the whole platform in Docker-in-Docker: bootstrap, install,
-application deployment, firewall checks by connecting, two upgrades, a Docker
-restart, removal, remote access, migration, the VPN rules and the switch back.
-The test saves the remote access domain last, because that makes the proxy
-scheduler restart the proxies. Last full run: 64 passed, 0 failed (2026-12-30).
+`test/e2e.sh` runs the whole platform in Docker-in-Docker: bootstrap, the Docker
+API helper against a registry with a password, install, application deployment,
+firewall checks by connecting, the status and update tasks, two upgrades, a Docker
+restart, removal, migration, the VPN rules and remote access. The test saves the
+remote access domain last, because that makes the proxy scheduler restart the
+proxies. Last full run: 73 passed, 0 failed (2026-12-30).
 
 Seen, not changed: the `settings` task reports `set_guard: not found`, and
 `setfacl -d -m o:65534:rw` at startup is rejected as invalid. Both happen without
@@ -276,7 +281,8 @@ this change too.
 ### Test server
 
 The test server (bootstrapped, no `install` run) has the Go setup, with the images
-tagged `go`: `framework-scheduler:go`, `network-go:go`, `service-exec-go:go`. Rules
+tagged `go`: `framework-scheduler:go`, `network-go:go`, `service-exec-go:go`. The
+builds which still had the `docker` command are tagged `go-cli`. Rules
 were checked there by connecting between temporary containers, including NAT inside
 a non-root container. The `:latest` images are still there for going back, the
 previous configuration is in `/root/safebox-go/backup/config-before-go.tgz` and the

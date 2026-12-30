@@ -12,8 +12,7 @@
 # The test pulls the service images and clones the service repositories, so it
 # needs network access. DOCKER_REGISTRY_URL (default safebox), _USERNAME and
 # _PASSWORD select the registry, as for an installation.
-# KEEP=1 leaves the Docker-in-Docker container running for inspection, and
-# STOP_BEFORE_SHELL=1 skips the last phase, which removes the Go installation.
+# KEEP=1 leaves the Docker-in-Docker container running for inspection.
 set -u
 
 TAG=${TAG:-go-test}
@@ -118,6 +117,29 @@ check "the scheduler is not privileged" sh -c "[ \"\$(docker exec $NAME docker i
 check "network-go uses the host's iptables lock" d test -f /run/xtables.lock
 check "network-go writes its log" wait_for 30 sx test -s /etc/system/log/network-go/network-go.log
 
+echo "== no docker command: the Engine API"
+refute "the scheduler has no docker command" sx sh -c 'command -v docker'
+# a private registry, as the scheduler and service-exec use one
+d docker pull -q registry:2 >/dev/null
+d docker pull -q httpd:alpine >/dev/null
+dsh 'mkdir -p /auth && docker run --rm httpd:alpine htpasswd -Bbn tester s3cret >/auth/htpasswd &&
+	docker run -d --name registry -p 5000:5000 -v /auth:/auth -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=e2e \
+	-e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd registry:2' >/dev/null
+sleep 3
+dsh 'echo s3cret | docker login localhost:5000 -u tester --password-stdin && docker tag alpine localhost:5000/e2e:1 &&
+	docker push -q localhost:5000/e2e:1 && docker logout localhost:5000 && docker rmi localhost:5000/e2e:1' >/dev/null 2>&1
+# api COMMANDS - runs the functions of docker-api.sh with their own config.json
+api() { sx sh -c "export DOCKER_CONFIG=/tmp/e2e-docker; . /scripts/docker-api.sh; $1"; }
+refute "a pull without a login fails" api 'image_pull localhost:5000/e2e:1'
+refute "a wrong password is refused" api 'registry_login localhost:5000 tester wrong'
+check "login and pull" api 'registry_login localhost:5000 tester s3cret && image_pull localhost:5000/e2e:1'
+check "the pulled image has its digest" api 'image_digest localhost:5000/e2e:1 | grep -q "^sha256:"'
+check "a container is pulled and started" api 'd=$(container_run e2e-run "{\"Image\":\"localhost:5000/e2e:1\",\"Cmd\":[\"sleep\",\"60\"]}") && [ "$(container_get e2e-run .State.Status)" = running ]'
+check "it is renamed and removed" api 'container_rename e2e-run e2e-old && container_remove e2e-old && [ -z "$(container_get e2e-old .Name)" ]'
+check "a volume is created and removed" api '[ "$(volume_create e2e-vol)" = e2e-vol ] && volume_remove e2e-vol'
+sx rm -rf /tmp/e2e-docker
+d docker rm -f -v registry >/dev/null
+
 echo "== install"
 task install '{"SMARTHOST_PROXY":"yes","LOCAL_PROXY":"yes","LOCAL_BACKEND":"no","CRON":"yes","VPN_PROXY":"no","DOMAIN":"localhost","LETSENCRYPT_MAIL":"admin@example.com","LETSENCRYPT_SERVERNAME":"letsencrypt","SELF_SIGNED_CERTIFICATE":"true","USER_AUTH":"no","REMOTE_ACCESS":"no"}'
 check "install finishes" wait_for 900 output_has install '"INSTALL_STATUS":"[12]"'
@@ -136,6 +158,11 @@ check "loadbalancer reaches backend 80" wait_for 60 tcp "$lb" "$(ip_of "$be")" 8
 check "loadbalancer resolves through core-dns" wait_for 60 d docker run --rm --network "container:$lb" alpine nslookup -type=a smarthostbackend-1 "$(ip_of "$dns")"
 refute "webserver does not reach the backend" tcp "$web" "$(ip_of "$be")" 80
 
+task system '{}'
+check "the system task lists the running containers" wait_for 90 output_has system '"running":"[^"]*#Up'
+task updates '{}'
+check "the updates task compares images" wait_for 300 output_has updates '"\(uptodate\|update\)":"[a-z]'
+
 echo "== deploy an application"
 payload=$(printf '%s' '{"DOMAIN":"files.localhost","FILEBROWSER_USER":"tester","FILEBROWSER_PASS":"e2e-password-123456"}' | base64 | tr -d '\n')
 task deployment "{\"NAME\":\"filebrowser\",\"ACTION\":\"deploy\",\"PAYLOAD\":\"$payload\"}"
@@ -146,6 +173,9 @@ fb=$(running filebrowser)
 fbip=$(ip_of "$fb")
 check "backend reaches filebrowser" wait_for 90 tcp "$be" "$fbip" 80
 refute "loadbalancer does not reach filebrowser" tcp "$lb" "$fbip" 80
+
+task services '{}'
+check "the services task lists the application" wait_for 90 output_has services '"running":"filebrowser'
 
 echo "== upgrade the framework"
 old=$(scheduler)
@@ -219,6 +249,9 @@ nsrules() { d docker exec network-go nsenter -t "$pid" -n iptables -t nat -S "$1
 check "prerouting: DNAT from wg0 in the VPN container" wait_for 90 sh -c "docker exec $NAME docker exec network-go nsenter -t $pid -n iptables -t nat -S NETGO-PREROUTING | grep -q -- '-i wg0 .*--dport 443 .*DNAT'"
 check "postrouting: masquerade towards the loadbalancer" sh -c "docker exec $NAME docker exec network-go nsenter -t $pid -n iptables -t nat -S NETGO-POSTROUTING | grep -q -- '--dport 80 .*MASQUERADE'"
 check "VPN container reaches the loadbalancer" wait_for 60 tcp wireguardproxy "$(ip_of "$lb")" 80
+sx sh -c 'mkdir -p /etc/user/secret/vpn-proxy && touch /etc/user/secret/vpn-proxy/wg0.conf'
+task check_vpn '{}'
+check "check_vpn sees the VPN container" wait_for 90 output_has check_vpn '"STATUS":"1"'
 d docker rm -f wireguardproxy >/dev/null
 
 # Saving a domain makes the proxy scheduler restart the proxies, so this is the
@@ -246,24 +279,6 @@ check "backend no longer reaches the webserver" wait_for 60 sh -c "! docker exec
 echo "== network-go log"
 sx grep -cE '\[(ERROR|WARN)\]' /etc/system/log/network-go/network-go.log
 sx grep -E '\[(ERROR|WARN)\]' /etc/system/log/network-go/network-go.log | sed -E 's/^[^[]*//' | sort | uniq -c | sort -rn | head -15
-
-if [ "${STOP_BEFORE_SHELL:-}" = 1 ]; then
-	echo "== $passed passed, $failed failed"
-	[ "$failed" = 0 ]
-	exit
-fi
-
-echo "== back to the shell script (USE_SHELL_SERVICE_EXEC=true)"
-dsh 'docker rm -f $(docker ps -aq); docker volume rm $(docker volume ls -q); docker network prune -f' >/dev/null 2>&1
-dsh 'iptables -F NETGO-FORWARD' >/dev/null 2>&1
-docker exec -e DOCKER_REGISTRY_URL -e DOCKER_REGISTRY_USERNAME -e DOCKER_REGISTRY_PASSWORD "$NAME" \
-	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-	-e DOCKER_REGISTRY_URL -e DOCKER_REGISTRY_USERNAME -e DOCKER_REGISTRY_PASSWORD \
-	-e "FRAMEWORK_SCHEDULER_VERSION=$TAG" -e USE_SHELL_SERVICE_EXEC=true \
-	"$SCHEDULER_IMAGE" >/dev/null 2>&1
-check "the shell setup starts the webserver" wait_for 300 is_running webserver
-refute "without network-go" is_running network-go
-check "its service file has two containers" sx sh -c "[ \$(jq '.containers | length' $framework) = 2 ]"
 
 echo "== $passed passed, $failed failed"
 [ "$failed" = 0 ]

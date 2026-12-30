@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs the service-exec binary of this image (service-exec-go) with what the
-# scheduler's tasks expect from the former "docker run ... setup" command.
+# scheduler's tasks expect.
 
 cd /etc/user/config/services/ || exit 1
 
