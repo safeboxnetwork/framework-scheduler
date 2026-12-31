@@ -26,6 +26,13 @@ case "$ACTION" in
 start | restart) declarations apply ;;
 esac
 
+# The domain-check containers belong to the old proxy: with Traefik their file
+# is only read for its domain.
+if [ "${PROXY_ENGINE:-legacy}" = "traefik" ] &&
+    jq -e '[.containers[]?] | length > 0 and all(.ROLES == "domain_checker")' "$NAME.json" >/dev/null 2>&1; then
+    exit 0
+fi
+
 /usr/local/bin/service-exec "$@"
 STATUS=$?
 

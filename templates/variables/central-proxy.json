@@ -29,10 +29,20 @@
         "entryPoints": {
           "http": {
             "address": ":8080",
-            "allowACMEByPass": true
+            "allowACMEByPass": true,
+            "transport": {
+              "respondingTimeouts": {
+                "readTimeout": "300s"
+              }
+            }
           },
           "https": {
-            "address": ":8443"
+            "address": ":8443",
+            "transport": {
+              "respondingTimeouts": {
+                "readTimeout": "300s"
+              }
+            }
           }
         },
         "providers": {
@@ -44,7 +54,7 @@
         "certificatesResolvers": {
           "letsencrypt": {
             "acme": {
-              "email": "admin@example.org",
+              "email": "${LETSENCRYPT_MAIL}",
               "storage": "/acme/acme.json",
               "httpChallenge": {
                 "entryPoint": "http"

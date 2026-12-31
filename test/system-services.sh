@@ -84,10 +84,11 @@ route() { sx cat "/etc/user/config/central-proxy/domains/$1.yml"; }
 unreachable() { ! serves_tls "$1" "$2"; }
 # no certificate authority is contacted from a test
 proxy_variables() {
-	variables central-proxy | sed 's#"storage": "/acme/acme.json",#&"caServer": "https://127.0.0.1:1/directory",#'
+	variables central-proxy | sed 's#"storage": "/acme/acme.json",#&"caServer": "https://127.0.0.1:1/directory",#; s#^{$#{"LETSENCRYPT_MAIL": "test@safebox.test",#'
 }
 ssh_answers() { d sh -c "echo | nc -w 3 127.0.0.1 $1" | grep -q SSH-2.0; }
-variables() { cat "$ROOT/test/variables/$1.json"; }
+# the variables the installer uses, or the example ones of the test
+variables() { cat "$ROOT/templates/variables/$1.json" 2>/dev/null || cat "$ROOT/test/variables/$1.json"; }
 
 # step ID TITLE - the folder which collects what happens now
 step() {
@@ -165,7 +166,7 @@ for image in "$REG/framework-scheduler:$TAG" "$REG/network-go:$NETWORK_GO_TAG" "
 	docker save "$image" | docker exec -i "$NAME" docker load -q >>"$STEP/images.log" || exit 1
 done
 d docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -e DOCKER_REGISTRY_URL="$REG" \
-	-e FRAMEWORK_SCHEDULER_VERSION="$TAG" -e NETWORK_GO_VERSION="$NETWORK_GO_TAG" \
+	-e FRAMEWORK_SCHEDULER_VERSION="$TAG" -e NETWORK_GO_VERSION="$NETWORK_GO_TAG" -e PROXY_ENGINE=traefik \
 	"$REG/framework-scheduler:$TAG" >"$STEP/bootstrap.log" 2>&1
 wait_for 180 sh -c "docker exec $NAME docker ps --format '{{.Names}}' | grep -q framework-scheduler-" || exit 1
 check "the scheduler watches for tasks" wait_for 180 watching "$SINCE"
@@ -330,6 +331,94 @@ echo "$route_json" | docker exec -i "$NAME" docker exec -i "$(scheduler)" sh -c 
 printf '# framework-scheduler: ghost\n%s\n' "$(echo "$route_json" | sed 's/manual/ghost/')" |
 	docker exec -i "$NAME" docker exec -i "$(scheduler)" sh -c 'cat > /etc/user/config/central-proxy/domains/ghost.test.yml'
 sx sh -c 'f=/etc/user/config/networks.json; jq ".policies += [{from: \"central-proxy\", to: \"ghost\", port: 80, proto: \"tcp\", origin: \"scheduler:ghost\"}]" $f > $f.test && mv $f.test $f'
+snapshot
+
+step every-setting "every setting of the old proxy as DOMAINS"
+sx sh -c 'mkdir -p /etc/system/config/smarthost-proxy/nginx && htpasswd -cbB /etc/system/config/smarthost-proxy/nginx/.htpasswd admin secret' 2>/dev/null
+full=$(cat <<'JSON'
+{"IMAGE":"busybox:stable","SELECTOR":"full","NETWORK":"full-net","DNS":["coredns"],"ENTRYPOINT":"sh -c",
+"CMD":"mkdir -p /www/v1 && echo root-page > /www/index.html && echo api-page > /www/v1/index.html && echo api-x-page > /www/v1/x.html && echo own-404-page > /www/missing.html && httpd -p 81 -h /www/v1 && httpd -f -p 80 -h /www",
+"NETWORK_POLICY":[{"FROM":["central-proxy"],"TO":["full"],"PORTS":[80,81],"PROTO":"tcp"}],
+"DOMAINS":[
+{"DOMAIN":"full.test","CERT_RESOLVER":""},
+{"DOMAIN":"full.test","PATH":"/api","STRIP_PATH":true,"TARGET_PATH":"/v1","CERT_RESOLVER":""},
+{"DOMAIN":"*.wild.test"},
+{"DOMAIN":"moved.test","REDIRECT":"https://full.test/","REDIRECT_HTTP":"http://full.test/plain","CERT_RESOLVER":""},
+{"DOMAIN":"both.test","HTTP_PORT":81,"CERT_RESOLVER":""},
+{"DOMAIN":"read.test","ALLOWED_NETWORK":["10.9.9.0/24"],"ALLOW_READ":true,"CERT_RESOLVER":""},
+{"DOMAIN":"auth.test","BASIC_AUTH":true,"CERT_RESOLVER":""},
+{"DOMAIN":"error.test","ERROR_PAGE":"full:80/missing.html","CERT_RESOLVER":""},
+{"DOMAIN":"small.test","MAX_BODY_SIZE":"1K","DEBUG":true,"CERT_RESOLVER":""},
+{"DOMAIN":"names.test","ALIASES_HTTP":["h.test"],"ALIASES_HTTPS":["s.test"],"CERT_RESOLVER":""}
+]}
+JSON
+)
+service full deploy "$full"
+check "the task succeeds" succeeded
+tls_app='{"IMAGE":"traefik:v3.8.2","SELECTOR":"tlsapp","NETWORK":"tlsapp-net",
+"CMD":"--entryPoints.web.address=:443 --entryPoints.web.http.tls=true --entryPoints.web.proxyProtocol.insecure=true --ping.entryPoint=web",
+"NETWORK_POLICY":[{"FROM":["central-proxy"],"TO":["tlsapp"],"PORT":443,"PROTO":"tcp"}],
+"DOMAINS":[{"DOMAIN":"pass.test","PORT":443,"PASSTHROUGH":true,"PROXY_PROTOCOL":true}]}'
+service tlsapp deploy "$tls_app"
+check "the TLS application is deployed" succeeded
+# fetch URL [curl options] - through the load balancer
+fetch() {
+	url=$1
+	shift
+	host=${url#*://}
+	host=${host%%/*}
+	d curl -sk -m 5 --resolve "$host:443:127.0.0.1" --resolve "$host:80:127.0.0.1" "$@" "$url"
+}
+body() { fetch "$1" | grep -q "$2"; }
+code() {
+	url=$1
+	want=$2
+	shift 2
+	[ "$(fetch "$url" -o /dev/null -w '%{http_code}' "$@")" = "$want" ]
+}
+location() { [ "$(fetch "$1" -o /dev/null -w '%{redirect_url}')" = "$2" ]; }
+check "a domain is served" wait_for 60 body https://full.test/ root-page
+check "PATH, STRIP_PATH and TARGET_PATH rewrite the request" wait_for 30 body https://full.test/api/x.html api-x-page
+check "a wildcard domain" wait_for 30 body https://any.wild.test/ root-page
+check "REDIRECT sends HTTPS elsewhere" location https://moved.test/ https://full.test/
+check "REDIRECT_HTTP sends HTTP elsewhere" location http://moved.test/ http://full.test/plain
+check "HTTP_PORT serves plain HTTP from another port" wait_for 30 body http://both.test/ api-page
+check "while HTTPS uses PORT" body https://both.test/ root-page
+check "ALLOW_READ lets everyone read" code https://read.test/ 200
+check "but only ALLOWED_NETWORK write" code https://read.test/ 403 -X POST -d x=1
+check "BASIC_AUTH asks for the password" code https://auth.test/ 401
+check "BASIC_AUTH true takes the users of the password file" code https://auth.test/ 200 -u admin:secret
+check "ERROR_PAGE keeps the status" code https://error.test/nothing 404
+check "and serves the page" body https://error.test/nothing own-404-page
+check "MAX_BODY_SIZE refuses a large upload" code https://small.test/ 413 -X POST --data-binary "$(head -c 3000 /dev/zero | tr '\0' x)"
+check "ALIASES_HTTPS" body https://s.test/ root-page
+check "an HTTP alias is not an HTTPS one" code https://h.test/ 404
+check "ALIASES_HTTP" code http://h.test/ 301
+check "PASSTHROUGH leaves TLS to the application" wait_for 60 body https://pass.test/ping OK
+d docker logs central-proxy >"$STEP/central-proxy.log" 2>&1
+refute "the proxy reports no configuration error" sh -c "grep -E ' ERR ' '$STEP/central-proxy.log' | grep -viE 'acme|certificate'"
+snapshot
+
+step old-files "domain files of the old proxy"
+legacy='{"main":{"SERVICE_NAME":"legacy","DOMAIN":"legacy.test"},"containers":[{"NAME":"domain_checker","ROLES":"domain_checker","IMAGE":"safebox/domain-check","ENVS":[{"PROXY":"smarthostloadbalancer"},{"TARGET":"demoapp"},{"PORT":"80"},{"DOMAIN":"legacy.test"},{"OPERATION":"CREATE"}]}]}'
+echo "$legacy" | docker exec -i "$NAME" docker exec -i "$(scheduler)" sh -c 'cat > /etc/user/config/services/domain-legacy.json'
+smarthost='{"DOMAIN":"old.test","LOCAL_NAME":"demoapp","HTTP_PORT":"","HTTPS_PORT":"80","REDIRECT_HTTP":"https://old.test","MAX_BODY_SIZE":"512M","ALTERNATE_LOCATION_PATH":[{"LOCAL_PATH":"other","LOCAL_NAME":"otherapp","LOCAL_PORT":"80"}]}'
+sx mkdir -p /etc/user/config/smarthost-domains
+echo "$smarthost" | docker exec -i "$NAME" docker exec -i "$(scheduler)" sh -c 'cat > /etc/user/config/smarthost-domains/old.test'
+sx sh /scripts/service-exec.sh domain-legacy.json start >"$STEP/start.log" 2>&1
+refute "no domain-check container is started" sh -c "docker exec $NAME docker ps -a --format '{{.Names}}' | grep -q domain_checker"
+check "a domain-check file is published" wait_for 60 body https://legacy.test/ this-is-demoapp
+check "a smarthost domain file is published" wait_for 30 body https://old.test/ this-is-demoapp
+check "with its alternate location" wait_for 30 body https://old.test/other this-is-otherapp
+check "their rules are recorded" rules '[.policies[] | select((.origin // "") | startswith("scheduler-domain:"))] | length >= 2'
+sx rm /etc/user/config/services/domain-legacy.json /etc/user/config/smarthost-domains/old.test
+sx sh /scripts/network-policy.sh sync >>"$STEP/start.log" 2>&1
+check "removing the files removes the domains" wait_for 30 code https://legacy.test/ 404
+check "and their rules" rules 'all(.policies[]; (.origin // "") | startswith("scheduler-domain:") | not)'
+service full uninstall
+check "the application with all settings is removed" succeeded
+service tlsapp uninstall
+check "the TLS application is removed" succeeded
 snapshot
 
 step stopped "a stopped service is deployed again"

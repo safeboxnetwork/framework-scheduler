@@ -77,7 +77,13 @@ add_env NETWORK_GO_IMAGE "$NETWORK_GO_IMAGE"
 NETWORK_GO_VERSION=${NETWORK_GO_VERSION:-${GLOBAL_VERSION:-latest}}
 add_env NETWORK_GO_VERSION "$NETWORK_GO_VERSION"
 
-# the reverse proxy which publishes the DOMAINS of the service files
+# the reverse proxy which publishes the DOMAINS of the service files.
+# "traefik" also installs it and takes over the domain files of the old proxy.
+PROXY_ENGINE=${PROXY_ENGINE:-legacy}
+add_env PROXY_ENGINE "$PROXY_ENGINE"
+# another certificate authority than Let's Encrypt, for example its staging one
+ACME_CA_SERVER=${ACME_CA_SERVER:-}
+add_env ACME_CA_SERVER "$ACME_CA_SERVER"
 PROXY_NAME=${PROXY_NAME:-central-proxy}
 add_env PROXY_NAME "$PROXY_NAME"
 PROXY_DOMAINS_DIR=${PROXY_DOMAINS_DIR:-/etc/user/config/central-proxy/domains}
@@ -584,6 +590,8 @@ create_htpasswd_file() {
 
     install -m 644 -o 65534 -g 65534 /dev/null $HTPASSWD_FILE
     htpasswd -cbB $HTPASSWD_FILE $USER $PASSWD
+    # domains with BASIC_AUTH carry the users
+    sh /scripts/network-policy.sh sync
 }
 
 deploy_additionals() {
@@ -706,6 +714,7 @@ remove_additionals() {
 
     # remove service files
     rm $SERVICE_DIR/*"-"$NAME.json # service, domain, etc.
+    sh /scripts/network-policy.sh sync
 
 }
 
@@ -1238,7 +1247,12 @@ execute_task() {
         install -m 666 -g 65534 /dev/null $SHARED/output/$TASK.json
         echo $JSON_TARGET | base64 -d >$SHARED/output/$TASK.json
 
-        sh /scripts/install.sh "$B64_JSON" "$service_exec" "true" "$GLOBAL_VERSION"
+        if [ "$PROXY_ENGINE" == "traefik" ] &&
+            echo $B64_JSON | base64 -d | jq -e '.SMARTHOST_PROXY // "" | ascii_downcase | . == "yes" or . == "y" or . == "true"' >/dev/null; then
+            sh /scripts/install-proxy.sh "$B64_JSON"
+        else
+            sh /scripts/install.sh "$B64_JSON" "$service_exec" "true" "$GLOBAL_VERSION"
+        fi
 
         # check username and password
         AUTH_USERNAME=$(echo $B64_JSON | base64 -d | jq -r .AUTH_USERNAME)
@@ -1246,6 +1260,11 @@ execute_task() {
         ENABLE_GUARD=$(echo $B64_JSON | base64 -d | jq -r .ENABLE_GUARD)
         REMOTE_ACCESS=$(echo $B64_JSON | base64 -d | jq -r .REMOTE_ACCESS)
         REMOTE_ACCESS_DOMAIN=$(echo $B64_JSON | base64 -d | jq -r .REMOTE_ACCESS_DOMAIN)
+        # installation.json may name the domain in REMOTE_ACCESS itself
+        if echo "$REMOTE_ACCESS" | grep -q '\.'; then
+            REMOTE_ACCESS_DOMAIN="$REMOTE_ACCESS"
+            REMOTE_ACCESS="yes"
+        fi
 
 
         if [ $(echo $B64_JSON | base64 -d | jq -r .USER_AUTH) == "yes" ]; then 
