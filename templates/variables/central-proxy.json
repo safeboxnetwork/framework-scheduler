@@ -6,6 +6,28 @@
   "DNS": [
     "coredns"
   ],
+  "NETWORK_POLICY": [
+    {
+      "FROM": [
+        "central-proxy"
+      ],
+      "TO": [
+        "coredns"
+      ],
+      "PORT": 53,
+      "PROTO": "udp"
+    },
+    {
+      "FROM": [
+        "central-proxy"
+      ],
+      "TO": [
+        "coredns"
+      ],
+      "PORT": 53,
+      "PROTO": "tcp"
+    }
+  ],
   "NETWORKS": [
     {
       "NAME": "central-proxy",

@@ -87,6 +87,9 @@ check "the password file has the user" sx grep -q '^zoli:' /etc/system/config/sm
 check "REMOTE_ACCESS is published" sh -c "docker exec $NAME docker exec \$(docker exec $NAME docker ps --format '{{.Names}}' | grep '^framework-scheduler-' | head -1) grep -q 'safebox-webserver:8080' /etc/user/config/central-proxy/domains/admin.example.hu.yml"
 check "service-framework.json declares the domain" declared '["admin.example.hu"]'
 check "no file and no rule of the old proxy" sx sh -c '! ls /etc/user/config/services/*-safebox.json && jq -e "all(.policies[]; .from != \"smarthostbackend\")" /etc/user/config/networks.json'
+check "central-proxy.json declares the way to core-dns" sx jq -e '[.containers[].NETWORK_POLICY[] | select(.PORT == 53) | .PROTO] | sort == ["tcp", "udp"]' /etc/user/config/services/central-proxy.json
+check "both rules are recorded" sx jq -e '[.policies[] | select(.from == "central-proxy" and .to == "coredns" and .port == 53 and .origin == "scheduler:central-proxy") | .proto] | sort == ["tcp", "udp"]' /etc/user/config/networks.json
+check "the proxy reaches core-dns over TCP" wait_for 60 sh -c "docker exec $NAME sh -c 'docker exec central-proxy nc -z -w 3 \$(docker inspect -f \"{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}\" \$(docker ps --format \"{{.Names}}\" | grep ^core_dns)) 53'"
 check "the proxy may reach the web page" sx jq -e 'any(.policies[]; .from == "central-proxy" and .to == "webserver" and .port == 8080)' /etc/user/config/networks.json
 check "https://admin.example.hu serves the web page" wait_for 90 sh -c "docker exec $NAME curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve admin.example.hu:443:127.0.0.1 https://admin.example.hu/ | grep -qE '^(200|302)\$'"
 check "and http redirects there" code admin.example.hu http / 301
