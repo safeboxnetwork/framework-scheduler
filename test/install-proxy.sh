@@ -45,7 +45,8 @@ wait_for() {
 }
 is_running() { d docker ps --filter status=running --format '{{.Names}}' | grep -qE "^$1(-[0-9a-f]{8})?\$"; }
 code() { [ "$(d curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve "$1:443:127.0.0.1" --resolve "$1:80:127.0.0.1" "$2://$1$3")" = "$4" ]; }
-route() { sx cat "/etc/user/config/central-proxy/domains/$1.yml"; }
+# declared DOMAINS_AS_JSON - what service-framework.json declares for the web page
+declared() { sx jq -e "[.containers[] | select(.NAME == \"webserver\").DOMAINS[].DOMAIN] == $1" /etc/user/config/services/service-framework.json; }
 # task NAME JSON - a task file of the web page
 task() {
 	printf '%s' "$2" | docker exec -i "$NAME" docker exec -i "$(scheduler)" sh -c "cat > /var/tmp/shared/input/$1.json"
@@ -84,6 +85,8 @@ check "Let's Encrypt gets LETSENCRYPT_MAIL" sx jq -e '.certificatesResolvers.let
 check "user.json keeps it" sx jq -e '.letsencrypt.EMAIL == "info@safebox.network"' /etc/user/config/user.json
 check "the password file has the user" sx grep -q '^zoli:' /etc/system/config/smarthost-proxy/nginx/.htpasswd
 check "REMOTE_ACCESS is published" sh -c "docker exec $NAME docker exec \$(docker exec $NAME docker ps --format '{{.Names}}' | grep '^framework-scheduler-' | head -1) grep -q 'safebox-webserver:8080' /etc/user/config/central-proxy/domains/admin.example.hu.yml"
+check "service-framework.json declares the domain" declared '["admin.example.hu"]'
+check "no file and no rule of the old proxy" sx sh -c '! ls /etc/user/config/services/*-safebox.json && jq -e "all(.policies[]; .from != \"smarthostbackend\")" /etc/user/config/networks.json'
 check "the proxy may reach the web page" sx jq -e 'any(.policies[]; .from == "central-proxy" and .to == "webserver" and .port == 8080)' /etc/user/config/networks.json
 check "https://admin.example.hu serves the web page" wait_for 90 sh -c "docker exec $NAME curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve admin.example.hu:443:127.0.0.1 https://admin.example.hu/ | grep -qE '^(200|302)\$'"
 check "and http redirects there" code admin.example.hu http / 301
@@ -95,8 +98,13 @@ login='"USER_AUTH":"yes","AUTH_USERNAME":"zoli","AUTH_PASSWORD":"password"'
 task settings "{$login,\"REMOTE_ACCESS\":\"new.example.hu\"}"
 check "the new domain is served" wait_for 90 sh -c "docker exec $NAME curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve new.example.hu:443:127.0.0.1 https://new.example.hu/ | grep -qE '^(200|302)\$'"
 check "the old one is not" wait_for 30 code admin.example.hu https / 404
+check "and service-framework.json declares the new one" declared '["new.example.hu"]'
+d docker restart "$(scheduler)" >>"$LOG" 2>&1
+sleep 20
+check "a restart of the scheduler keeps it" declared '["new.example.hu"]'
 task settings "{$login,\"REMOTE_ACCESS\":\"\"}"
 check "without remote access no domain is served" wait_for 30 code new.example.hu https / 404
+check "and none is declared" declared '[]'
 
 sx cat /var/tmp/shared/output/install.json >>"$LOG" 2>&1
 d docker logs "$(scheduler)" >>"$LOG" 2>&1

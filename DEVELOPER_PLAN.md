@@ -370,8 +370,8 @@ The guide places the Traefik configuration in `/etc/user/config/traefik`; the
 | Item | Status |
 |---|---|
 | Processing of both arrays | done |
-| `templates/service.json`, `service-framework.json` hold both arrays | done; the web page has the rule for the proxy and no domain |
-| Remote access domain of the web page | published from `domain-safebox.json`, see section 8 |
+| `templates/service.json`, `service-framework.json` hold both arrays | done; the web page has the rule for the proxy, its domain comes from `install` or `settings` |
+| Remote access domain of the web page | done: `DOMAINS` of the webserver in `service-framework.json`, see section 8 |
 | `NETWORK_POLICY` and `DOMAINS` in the application templates (`safebox-apps`) | open; they still ship `domain-*.json` and `firewall-*.json` |
 | `install` deploys the system services, `central-proxy` included | done with `PROXY_ENGINE=traefik`, see section 8 |
 | Removal of `proxy-scheduler` and `letsencrypt` | open |
@@ -399,6 +399,9 @@ With `traefik`:
   `templates/variables/`. Without `LOCAL_PROXY` the proxy listens on 80 and 443.
 - `REMOTE_ACCESS` may name the domain itself, or be `yes` with
   `REMOTE_ACCESS_DOMAIN` (this works with both engines).
+- `install` and `settings` write the domain of the web page into `DOMAINS` of the
+  webserver in `service-framework.json` (with both engines). Traefik needs no
+  `firewall-safebox.json` and `domain-safebox.json`; the old proxy still gets them.
 - The domain files of the old proxy are translated: service files of
   `domain-check` containers (which are not started) and `smarthost-domains/`.
 - Without `LETSENCRYPT_MAIL`, or with `SELF_SIGNED_CERTIFICATE`, domains get
@@ -429,7 +432,6 @@ for a request.
 - The VPN proxy client still forwards to the old load balancer; `install` only warns.
 - `request_letsencrypt` and the certificate status of the web page are not replaced.
 - Own public ports need further entry points of Traefik.
-- `firewall-safebox.json` is still recorded; its rule stays pending in `network-go`.
 
 ### Tests
 

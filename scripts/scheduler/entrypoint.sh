@@ -248,10 +248,55 @@ create_domain_from_template() {
     }' | jq -r . > $SERVICE_DIR/domain-safebox.json
 }
 
+# The domain of the web page is declared in service-framework.json, like the
+# domains of every service. An empty one takes it away.
+set_remote_access_domain() {
+
+    local FILE=$SERVICE_DIR/service-framework.json
+    [ -f $FILE ] || return 0
+    # a copy keeps the permissions: the file holds the registry password
+    cp -p $FILE $FILE.new &&
+        jq --arg web "$WEB_SERVER" --arg domain "$1" '
+            (.containers[] | select(.NAME == $web)).DOMAINS =
+                (if $domain == "" then [] else [{DOMAIN: $domain, HOST: "safebox-webserver", PORT: 8080}] end)
+        ' $FILE >$FILE.new &&
+        mv $FILE.new $FILE || echo "ERROR: cannot set the domain in $FILE"
+    sh /scripts/network-policy.sh apply service-framework
+}
+
+# the containers of the old proxy; with Traefik there are no such files
+start_remote_access() {
+
+    local FILE
+    for FILE in firewall-safebox domain-safebox; do
+        if [ -f $SERVICE_DIR/$FILE.json ]; then
+            $service_exec $FILE start info
+        fi
+    done
+}
+
 create_remote_access_json() {
 
     local DOMAIN=$1
     local ACTION=$2
+    local DECLARED="$DOMAIN"
+    if [ "$ACTION" == "DELETE" ]; then
+        DECLARED=""
+    fi
+
+    # Traefik takes the domain from service-framework.json
+    if [ "$PROXY_ENGINE" == "traefik" ]; then
+        # what an installation with the old proxy has left
+        if [ -f $SERVICE_DIR/firewall-safebox.json ]; then
+            create_firewall_from_template "DELETE" # takes its rules away
+            $service_exec firewall-safebox start info
+        fi
+        rm -f $SERVICE_DIR/firewall-safebox.json $SERVICE_DIR/domain-safebox.json
+        set_remote_access_domain "$DECLARED"
+        echo "safebox remote access for URL $DOMAIN ${ACTION:-CREATE}"
+        return 0
+    fi
+    set_remote_access_domain "$DECLARED"
 
     if [[ -z "$ACTION"  && -f $SERVICE_DIR/firewall-safebox.json ]] || [[ -z "$ACTION"  && -f $SERVICE_DIR/domain-safebox.json ]]; then
         ACTION="MODIFY"
@@ -916,6 +961,11 @@ create_framework_json() {
     # where applications use the subnet range: check_subnets must not stop it.
     SCHEDULER_ENV=$(printf '%s' "$GLOBAL_ENV" | jq -c '. + [{"UPGRADE": "true"}]')
 
+    # The file is written anew at every start: the domains which install and
+    # settings have declared for the web page stay.
+    local WEB_DOMAINS="$(jq -c --arg web "$WEB_SERVER" '[.containers[] | select(.NAME == $web) | .DOMAINS[]?]' \
+        /etc/user/config/services/service-framework.json 2>/dev/null)"
+
     # network-go applies the rules in networks.json. It is the only privileged
     # part, and it survives upgrades of the scheduler.
     NETWORK_GO=', {
@@ -1004,7 +1054,7 @@ create_framework_json() {
       "NETWORK_POLICY": [
         { "FROM": ["'$PROXY_NAME'"], "TO": ["'$WEB_SERVER'"], "PORT": 8080, "PROTO": "tcp" }
       ],
-      "DOMAINS": [],
+      "DOMAINS": '"${WEB_DOMAINS:-[]}"',
       "PORTS":[
         { "SOURCE": "'$WEBSERVER_PORT'",
           "DEST": "8080",
@@ -1279,9 +1329,8 @@ execute_task() {
                 create_framework_dns_records
                 create_remote_access_json "$REMOTE_ACCESS_DOMAIN"
                 create_htpasswd_file "$AUTH_USERNAME" "$AUTH_PASSWORD"
-                
-                $service_exec firewall-safebox start info &
-                $service_exec domain-safebox start info &
+
+                start_remote_access &
             fi
         else
             if [ "$REMOTE_ACCESS" == "no" ]; then
@@ -1661,16 +1710,13 @@ execute_task() {
                 if [ "$REMOTE_ACCESS" != "" ]; then
                     create_framework_dns_records
                     create_remote_access_json "$REMOTE_ACCESS"
-                    
-                    $service_exec firewall-safebox start info &
-                    $service_exec domain-safebox start info &
+
+                    start_remote_access &
                 else
                     create_remote_access_json "$REMOTE_ACCESS" "DELETE"
                     # not in the background: the files are removed right after
-                    $service_exec firewall-safebox start info
-                    $service_exec domain-safebox start info
-                    rm $SERVICE_DIR/firewall-safebox.json
-                    rm $SERVICE_DIR/domain-safebox.json
+                    start_remote_access
+                    rm -f $SERVICE_DIR/firewall-safebox.json $SERVICE_DIR/domain-safebox.json
                 fi
             fi
 
