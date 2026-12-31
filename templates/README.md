@@ -106,7 +106,7 @@ a service.
 
 ## Examples and test
 
-`test/variables/` has the variables of `core-dns`, `cron`, `central-proxy`,
+`templates/variables/` (the installer uses them) and `test/variables/` have the variables of `core-dns`, `cron`, `central-proxy`,
 `local-loadbalancer`, `local-backend` and `backup-client`.
 
 `sh test/system-services.sh` runs their whole life through a real scheduler in

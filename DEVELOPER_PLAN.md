@@ -363,7 +363,7 @@ files which are already there.
 | `PROXY_DOMAINS_DIR` | `/etc/user/config/central-proxy/domains` |
 
 The guide places the Traefik configuration in `/etc/user/config/traefik`; the
-`central-proxy` service of `test/variables` uses the folder above.
+`central-proxy` service of `templates/variables` uses the folder above.
 
 ### Status
 
@@ -371,9 +371,9 @@ The guide places the Traefik configuration in `/etc/user/config/traefik`; the
 |---|---|
 | Processing of both arrays | done |
 | `templates/service.json`, `service-framework.json` hold both arrays | done; the web page has the rule for the proxy and no domain |
-| Remote access domain of the web page as `DOMAINS` | open; still `firewall-safebox` and `domain-safebox` of the old proxy |
+| Remote access domain of the web page | published from `domain-safebox.json`, see section 8 |
 | `NETWORK_POLICY` and `DOMAINS` in the application templates (`safebox-apps`) | open; they still ship `domain-*.json` and `firewall-*.json` |
-| `install` deploys the system services, `central-proxy` included | open |
+| `install` deploys the system services, `central-proxy` included | done with `PROXY_ENGINE=traefik`, see section 8 |
 | Removal of `proxy-scheduler` and `letsencrypt` | open |
 
 ### Limits
@@ -383,9 +383,55 @@ The guide places the Traefik configuration in `/etc/user/config/traefik`; the
 - Behind the local load balancer `ALLOWED_NETWORK` sees the balancer's address,
   unless `traefik.yml` trusts it (`forwardedHeaders` for HTTP, PROXY protocol for
   HTTPS).
-- Paths of one domain have to be declared by one service file. Wildcard domains
-  are not supported.
 - The route of a stopped service stays; the proxy answers with an error.
 - Services started by `cron` jobs run through the shell `setup` image, which does
   not process the declarations.
 
+
+## 8. Traefik as the proxy (`PROXY_ENGINE=traefik`, 2026-12-31)
+
+The default is `legacy`: the installation and the old proxy stay as before.
+With `traefik`:
+
+- `install` with `SMARTHOST_PROXY` on runs `install-proxy.sh`, which creates
+  `core-dns` and `central-proxy`, and `local-loadbalancer` (`LOCAL_PROXY`),
+  `local-backend` (`LOCAL_BACKEND`) and `cron` (`CRON`) from
+  `templates/variables/`. Without `LOCAL_PROXY` the proxy listens on 80 and 443.
+- `REMOTE_ACCESS` may name the domain itself, or be `yes` with
+  `REMOTE_ACCESS_DOMAIN` (this works with both engines).
+- The domain files of the old proxy are translated: service files of
+  `domain-check` containers (which are not started) and `smarthost-domains/`.
+- Without `LETSENCRYPT_MAIL`, or with `SELF_SIGNED_CERTIFICATE`, domains get
+  Traefik's own certificate. `ACME_CA_SERVER` names another authority.
+
+### Settings of the old proxy as `DOMAINS` fields
+
+| Old setting | Field | Note |
+|---|---|---|
+| `DOMAIN`, `*.domain` | `DOMAIN` | a wildcard gets no Let's Encrypt certificate |
+| `ALIASES_HTTP`, `ALIASES_HTTPS` | the same, or `ALIASES` for both | |
+| `LOCAL_NAME`, `LOCAL_IP` | `HOST` (default: `SELECTOR`) | |
+| `HTTPS_PORT` / `HTTP_PORT` | `PORT`; `HTTP_PORT` serves plain HTTP instead of redirecting; `HTTPS: false` | |
+| `REDIRECT_HTTPS`, `REDIRECT_HTTP` | `REDIRECT`, `REDIRECT_HTTP` | |
+| `ERROR_PAGE` | `ERROR_PAGE` (`host[:port]/path`) | shown with status 404, no redirect |
+| `MAX_BODY_SIZE` | `MAX_BODY_SIZE` | Traefik then buffers requests and responses |
+| `DEBUG` | `DEBUG` | access log of this domain |
+| `ALLOWED_NETWORK` | `ALLOWED_NETWORK`; `ALLOW_READ: true` leaves `GET`/`HEAD` open as before | |
+| `BASIC_AUTH: "TRUE"` | `BASIC_AUTH: true`, or a list of `user:hash` | `true` takes the users of the password file |
+| `ALTERNATE_LOCATION_PATH` | further entries with `PATH`, `STRIP_PATH`, `TARGET_PATH` | several service files may add paths |
+| haproxy TLS passthrough | `PASSTHROUGH: true`, `PROXY_PROTOCOL: true` | |
+
+Always on in Traefik: forwarded headers, websockets; `central-proxy` allows 300s
+for a request.
+
+### Open
+
+- The VPN proxy client still forwards to the old load balancer; `install` only warns.
+- `request_letsencrypt` and the certificate status of the web page are not replaced.
+- Own public ports need further entry points of Traefik.
+- `firewall-safebox.json` is still recorded; its rule stays pending in `network-go`.
+
+### Tests
+
+`test/system-services.sh` (every setting against a running Traefik) and
+`test/install-proxy.sh` (installation from the web page's `installation.json`).

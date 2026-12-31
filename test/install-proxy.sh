@@ -90,10 +90,12 @@ check "and http redirects there" code admin.example.hu http / 301
 check "the VPN gap is reported" sh -c "docker exec $NAME docker logs \$(docker exec $NAME docker ps --format '{{.Names}}' | grep '^framework-scheduler-' | head -1) 2>&1 | grep -q 'VPN proxy is not set up'"
 
 echo "== settings: another domain, then none"
-task settings '{"REMOTE_ACCESS":"new.example.hu"}'
+# the settings form of the web page sends the login with the domain
+login='"USER_AUTH":"yes","AUTH_USERNAME":"zoli","AUTH_PASSWORD":"password"'
+task settings "{$login,\"REMOTE_ACCESS\":\"new.example.hu\"}"
 check "the new domain is served" wait_for 90 sh -c "docker exec $NAME curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve new.example.hu:443:127.0.0.1 https://new.example.hu/ | grep -qE '^(200|302)\$'"
 check "the old one is not" wait_for 30 code admin.example.hu https / 404
-task settings '{"REMOTE_ACCESS":""}'
+task settings "{$login,\"REMOTE_ACCESS\":\"\"}"
 check "without remote access no domain is served" wait_for 30 code new.example.hu https / 404
 
 sx cat /var/tmp/shared/output/install.json >>"$LOG" 2>&1
