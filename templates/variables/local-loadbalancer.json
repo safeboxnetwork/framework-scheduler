@@ -14,7 +14,7 @@
   "FILES": [
     {
       "PATH": "/etc/user/config/local-loadbalancer/haproxy.cfg",
-      "CONTENT": "global\n  log stdout format raw local0 info\ndefaults\n  log global\n  timeout connect 5s\n  timeout client 1h\n  timeout server 1h\nresolvers docker\n  nameserver docker 127.0.0.11:53\nfrontend http\n  mode http\n  bind :80\n  option forwardfor\n  default_backend proxy-http\nbackend proxy-http\n  mode http\n  server proxy central-proxy:8080 resolvers docker init-addr libc,none\nfrontend https\n  mode tcp\n  bind :443\n  default_backend proxy-https\nbackend proxy-https\n  mode tcp\n  server proxy central-proxy:8443 resolvers docker init-addr libc,none\n"
+      "CONTENT": "global\n  log stdout format raw local0 info\ndefaults\n  log global\n  timeout connect 5s\n  timeout client 1h\n  timeout server 1h\nresolvers docker\n  nameserver docker 127.0.0.11:53\nfrontend http\n  mode http\n  bind :80\n  default_backend proxy-http\nbackend proxy-http\n  mode http\n  server proxy central-proxy:8080 send-proxy-v2 resolvers docker init-addr libc,none\nfrontend https\n  mode tcp\n  bind :443\n  default_backend proxy-https\nbackend proxy-https\n  mode tcp\n  server proxy central-proxy:8443 send-proxy-v2 resolvers docker init-addr libc,none\n"
     }
   ]
 }

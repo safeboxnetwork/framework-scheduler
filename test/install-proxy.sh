@@ -90,6 +90,9 @@ check "no file and no rule of the old proxy" sx sh -c '! ls /etc/user/config/ser
 check "the proxy may reach the web page" sx jq -e 'any(.policies[]; .from == "central-proxy" and .to == "webserver" and .port == 8080)' /etc/user/config/networks.json
 check "https://admin.example.hu serves the web page" wait_for 90 sh -c "docker exec $NAME curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve admin.example.hu:443:127.0.0.1 https://admin.example.hu/ | grep -qE '^(200|302)\$'"
 check "and http redirects there" code admin.example.hu http / 301
+# without a load balancer a client reaches the proxy through the gateway here
+d curl -sk -m 5 -o /dev/null --haproxy-clientip 9.9.9.9 --resolve admin.example.hu:443:127.0.0.1 https://admin.example.hu/ >>"$LOG" 2>&1
+check "a PROXY header from there is not believed" sh -c "! docker exec $NAME docker logs central-proxy 2>&1 | grep -q '^9[.]9[.]9[.]9 '"
 check "the VPN gap is reported" sh -c "docker exec $NAME docker logs \$(docker exec $NAME docker ps --format '{{.Names}}' | grep '^framework-scheduler-' | head -1) 2>&1 | grep -q 'VPN proxy is not set up'"
 
 echo "== settings: another domain, then none"

@@ -380,9 +380,8 @@ The guide places the Traefik configuration in `/etc/user/config/traefik`; the
 
 - The proxy resolves a container by its `SELECTOR` through `core-dns`, which has
   to run.
-- Behind the local load balancer `ALLOWED_NETWORK` sees the balancer's address,
-  unless `traefik.yml` trusts it (`forwardedHeaders` for HTTP, PROXY protocol for
-  HTTPS).
+- `ALLOWED_NETWORK` sees the client's address when the frontend sends the PROXY
+  protocol, as the local load balancer does (section 8).
 - The route of a stopped service stays; the proxy answers with an error.
 - Services started by `cron` jobs run through the shell `setup` image, which does
   not process the declarations.
@@ -406,6 +405,16 @@ With `traefik`:
   `domain-check` containers (which are not started) and `smarthost-domains/`.
 - Without `LETSENCRYPT_MAIL`, or with `SELF_SIGNED_CERTIFICATE`, domains get
   Traefik's own certificate. `ACME_CA_SERVER` names another authority.
+
+### PROXY protocol
+
+Both entry points of `central-proxy` accept it (also connections without it), and
+`local-loadbalancer` sends it, so Traefik sees the address of the client. Trusted
+are the containers of the `central-proxy` network (`172.18.200.2`-`.255`), not its
+gateway, through which clients can arrive too. A frontend elsewhere, such as the
+VPN proxy client, has to be added to `trustedIPs` in
+`templates/variables/central-proxy.json`. This replaces the "no PROXY protocol"
+shape of `TRAEFIK_MIGRATION.md`.
 
 ### Settings of the old proxy as `DOMAINS` fields
 

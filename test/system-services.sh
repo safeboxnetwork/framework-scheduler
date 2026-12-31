@@ -353,8 +353,13 @@ full=$(cat <<'JSON'
 ]}
 JSON
 )
+# a client from outside: this host, as the test host sees it
+client=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$NAME")
+server=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME")
+full=$(printf '%s' "$full" | sed "s#^{\"DOMAIN\":\"full.test\",\"CERT_RESOLVER\":\"\"},#&\n{\"DOMAIN\":\"client.test\",\"ALLOWED_NETWORK\":[\"$client/32\"],\"CERT_RESOLVER\":\"\"},#")
 service full deploy "$full"
 check "the task succeeds" succeeded
+from_outside() { [ "$(curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve "client.test:443:$server" https://client.test/)" = "$1" ]; }
 tls_app='{"IMAGE":"traefik:v3.8.2","SELECTOR":"tlsapp","NETWORK":"tlsapp-net",
 "CMD":"--entryPoints.web.address=:443 --entryPoints.web.http.tls=true --entryPoints.web.proxyProtocol.insecure=true --ping.entryPoint=web",
 "NETWORK_POLICY":[{"FROM":["central-proxy"],"TO":["tlsapp"],"PORT":443,"PROTO":"tcp"}],
@@ -395,6 +400,9 @@ check "ALIASES_HTTPS" body https://s.test/ root-page
 check "an HTTP alias is not an HTTPS one" code https://h.test/ 404
 check "ALIASES_HTTP" code http://h.test/ 301
 check "PASSTHROUGH leaves TLS to the application" wait_for 60 body https://pass.test/ping OK
+check "the load balancer passes the address of the client: it is allowed" wait_for 30 from_outside 200
+check "another client is not" code https://client.test/ 403
+check "the access log has the address of the client" sh -c "docker exec $NAME docker logs central-proxy 2>&1 | grep -q '^$client '"
 d docker logs central-proxy >"$STEP/central-proxy.log" 2>&1
 refute "the proxy reports no configuration error" sh -c "grep -E ' ERR ' '$STEP/central-proxy.log' | grep -viE 'acme|certificate'"
 snapshot
