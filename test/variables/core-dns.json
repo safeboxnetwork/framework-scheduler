@@ -1,0 +1,18 @@
+{
+  "IMAGE": "${DOCKER_REGISTRY_URL}/core-dns:${GLOBAL_VERSION}",
+  "SYSTEM": true,
+  "NAME": "core_dns",
+  "SELECTOR": "coredns",
+  "NETWORK": "core-dns",
+  "MEMORY": "64M",
+  "VOLUMES": [
+    "/etc/system/data/dns:/etc/dnsmasq.d",
+    "/etc/system/log/dns:/var/log/dnsmasq"
+  ],
+  "FILES": [
+    {
+      "PATH": "/etc/system/data/dns/dns.conf",
+      "CONTENT": "no-resolv\naddn-hosts=/etc/dnsmasq.d/hosts.local\nserver=1.1.1.1\ndomain-needed\nbogus-priv\nexpand-hosts\ninterface=eth0\nlog-facility=/var/log/dnsmasq/dnsmasq.log\n"
+    }
+  ]
+}

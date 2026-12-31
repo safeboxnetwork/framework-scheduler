@@ -1,0 +1,30 @@
+{
+    "main": {
+        "SERVICE_NAME": "${SERVICE_NAME}",
+        "DOMAIN": "${DOMAIN}",
+        "SYSTEM": "${SYSTEM}"
+    },
+    "networks": "${NETWORKS}",
+    "containers": [
+        {
+            "IMAGE": "${IMAGE}",
+            "NAME": "${NAME}",
+            "UPDATE": "${UPDATE:-true}",
+            "MEMORY": "${MEMORY:-128M}",
+            "NETWORK": "${NETWORK}",
+            "SELECTOR": "${SELECTOR}",
+            "DNS": "${DNS}",
+            "PORTS": "${PORTS}",
+            "VOLUMES": "${VOLUMES}",
+            "ENVS": "${ENVS}",
+            "ENV_FILES": "${ENV_FILES}",
+            "EXTRA": "${EXTRA:---restart=always --label logging=promtail_user --label logging_jobname=containers}",
+            "ENTRYPOINT": "${ENTRYPOINT}",
+            "CMD": "${CMD}",
+            "NETWORK_POLICY": "${NETWORK_POLICY}",
+            "DEPEND": "${DEPEND}",
+            "PRE_START": "${PRE_START}",
+            "POST_START": "${POST_START}"
+        }
+    ]
+}

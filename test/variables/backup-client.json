@@ -1,0 +1,17 @@
+{
+  "IMAGE": "${DOCKER_REGISTRY_URL}/backup-client:${GLOBAL_VERSION}",
+  "SYSTEM": true,
+  "MEMORY": "64M",
+  "ENVS": {
+    "SSH_USER": "backup",
+    "SSH_PORT": "20022",
+    "SSH_PASSWORD": "change-me"
+  },
+  "PORTS": [
+    "20022:20022"
+  ],
+  "VOLUMES": [
+    "/etc/user/data/backup/clients/alice/backup:/home/backup/backup",
+    "/etc/user/data/backup/clients/alice/ssh:/home/backup/.ssh"
+  ]
+}

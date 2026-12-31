@@ -1,0 +1,21 @@
+{
+  "IMAGE": "${DOCKER_REGISTRY_URL}/cron:${GLOBAL_VERSION}",
+  "SYSTEM": true,
+  "NETWORK": "host",
+  "MEMORY": "64M",
+  "ENVS": {
+    "DOCKER_REGISTRY_URL": "${DOCKER_REGISTRY_URL}",
+    "SETUP_VERSION": "${GLOBAL_VERSION}"
+  },
+  "VOLUMES": [
+    "/etc/user/data/cron:/opt/cron",
+    "/var/run/docker.sock:/var/run/docker.sock"
+  ],
+  "FILES": [
+    {
+      "PATH": "/etc/user/data/cron/crontab.txt",
+      "KEEP": true,
+      "CONTENT": ""
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "IMAGE": "${DOCKER_REGISTRY_URL}/local-backend:${GLOBAL_VERSION}",
+  "SYSTEM": true,
+  "SELECTOR": "local-backend",
+  "NETWORK": "central-proxy",
+  "MEMORY": "64M"
+}

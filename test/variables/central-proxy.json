@@ -1,0 +1,113 @@
+{
+  "IMAGE": "traefik:v3.8.2",
+  "SYSTEM": true,
+  "SELECTOR": "central-proxy",
+  "NETWORK": "central-proxy",
+  "DNS": [
+    "coredns"
+  ],
+  "NETWORKS": [
+    {
+      "NAME": "central-proxy",
+      "SUBNET": "172.18.200.0/24",
+      "GATEWAY": "172.18.200.1"
+    }
+  ],
+  "VOLUMES": [
+    "/etc/user/config/central-proxy/traefik.yml:/etc/traefik/traefik.yml:ro",
+    "/etc/user/config/central-proxy/domains:/etc/traefik/domains:ro",
+    "/etc/system/data/central-proxy:/acme"
+  ],
+  "NETWORK_POLICY": [
+    {
+      "FROM": [
+        "central-proxy"
+      ],
+      "TO": [
+        "demoapp"
+      ],
+      "PORT": 80,
+      "PROTO": "tcp"
+    }
+  ],
+  "FILES": [
+    {
+      "PATH": "/etc/user/config/central-proxy/traefik.yml",
+      "CONTENT": {
+        "accessLog": {},
+        "ping": {
+          "entryPoint": "http"
+        },
+        "entryPoints": {
+          "http": {
+            "address": ":8080"
+          },
+          "https": {
+            "address": ":8443"
+          }
+        },
+        "providers": {
+          "file": {
+            "directory": "/etc/traefik/domains",
+            "watch": true
+          }
+        }
+      }
+    },
+    {
+      "PATH": "/etc/user/config/central-proxy/domains/demo.test.yml",
+      "CONTENT": {
+        "http": {
+          "routers": {
+            "demo-test": {
+              "entryPoints": [
+                "https"
+              ],
+              "rule": "Host(`demo.test`)",
+              "service": "demo-test",
+              "tls": {}
+            }
+          },
+          "services": {
+            "demo-test": {
+              "loadBalancer": {
+                "servers": [
+                  {
+                    "url": "http://demoapp:80"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "PATH": "/etc/user/config/central-proxy/domains/diag.safebox.local.yml",
+      "CONTENT": {
+        "http": {
+          "routers": {
+            "diag": {
+              "entryPoints": [
+                "http"
+              ],
+              "rule": "Host(`diag.safebox.local`)",
+              "service": "diag"
+            }
+          },
+          "services": {
+            "diag": {
+              "loadBalancer": {
+                "servers": [
+                  {
+                    "url": "http://local-backend:80"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

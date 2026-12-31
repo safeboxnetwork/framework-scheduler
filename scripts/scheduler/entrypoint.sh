@@ -1185,7 +1185,7 @@ execute_task() {
 
     # these tasks can record firewall rules
     case "$TASK_NAME" in
-    install | deployment | settings | backup | upgrade | save_vpn | request_letsencrypt)
+    install | deployment | settings | backup | upgrade | save_vpn | request_letsencrypt | create_service)
         ensure_network_go
         ;;
     esac
@@ -1262,6 +1262,9 @@ execute_task() {
         SERVICES=""
         for SERVICE in $(echo $INSTALLED_SERVICES); do
             X=$(echo $SYSTEM_LIST | grep -w "$(basename $SERVICE)")
+            if [ "$X" == "" ] && [ "$(jq -r '.main.SYSTEM // empty' $SERVICE)" == "true" ]; then
+                X="SYSTEM" # created from a template as a system service
+            fi
             if [ "$X" != "" ]; then # is is a system file
                 CONTENT=$(cat $SERVICE | base64 -w0)
                 if [ "$SERVICES" != "" ]; then
@@ -1305,6 +1308,9 @@ execute_task() {
         SERVICES=""
         for SERVICE in $(echo $INSTALLED_SERVICES); do
             X=$(echo $SYSTEM_LIST | grep -w "$(basename $SERVICE)")
+            if [ "$X" == "" ] && [ "$(jq -r '.main.SYSTEM // empty' $SERVICE)" == "true" ]; then
+                X="SYSTEM"
+            fi
 
             if [ "$X" == "" ]; then # not a system file
                 CONTENT=$(cat $SERVICE | base64 -w0)
@@ -1703,6 +1709,36 @@ execute_task() {
             upgrade "$NAME"
         fi
         sh /scripts/check_pid.sh "$PID" "$SHARED" "$TASK_NAME-$NAME" "$DATE" "$DEBUG" &
+
+    elif [ "$TASK_NAME" == "create_service" ]; then
+        # {"NAME": "core-dns", "ACTION": "deploy", "PAYLOAD": "<base64 of the variables>"}
+        # ACTION: deploy (default), redeploy or uninstall. TEMPLATE: default "service".
+        JSON="$(echo $B64_JSON | base64 -d)"
+        local NEW_NAME=$(printf '%s' "$JSON" | jq -r '.NAME // empty')
+        local NEW_TEMPLATE=$(printf '%s' "$JSON" | jq -r '.TEMPLATE // "service"')
+        local NEW_ACTION=$(printf '%s' "$JSON" | jq -r '.ACTION // "deploy"')
+        local RESULT="ok" MESSAGE VARIABLES
+        # PAYLOAD as in a deployment task, or VARIABLES as plain JSON
+        if printf '%s' "$JSON" | jq -e 'has("PAYLOAD")' >/dev/null 2>&1; then
+            VARIABLES=$(printf '%s' "$JSON" | jq -r .PAYLOAD | base64 -d 2>/dev/null)
+        else
+            VARIABLES=$(printf '%s' "$JSON" | jq -c '.VARIABLES // {}')
+        fi
+        case "$NEW_ACTION" in
+        deploy | redeploy)
+            MESSAGE=$(sh /scripts/create-service.sh "$NEW_TEMPLATE" "$NEW_NAME" "$VARIABLES" 2>&1) || RESULT="error"
+            ;;
+        uninstall)
+            MESSAGE=$(sh /scripts/create-service.sh --remove "$NEW_NAME" 2>&1) || RESULT="error"
+            ;;
+        *)
+            MESSAGE="ERROR: unknown action $NEW_ACTION"
+            RESULT="error"
+            ;;
+        esac
+        echo "$MESSAGE"
+        JSON_TARGET=$(jq -n --arg date "$DATE" --arg name "$NEW_NAME" --arg result "$RESULT" --arg message "$MESSAGE" \
+            '{DATE: $date, STATUS: "2", NAME: $name, RESULT: $result, MESSAGE: $message}' | base64 -w0)
     fi
 
 #    if [ "$TASK_NAME" != "check_vpn" ]; then
