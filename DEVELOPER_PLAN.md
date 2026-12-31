@@ -216,7 +216,7 @@ The topology of §1 is built.
 |---|---|---|
 | `NETWORK_GO_IMAGE` | `network-go` | below `DOCKER_REGISTRY_URL` |
 | `NETWORK_GO_VERSION` | `GLOBAL_VERSION` | |
-| `FRAMEWORK_SCHEDULER_VERSION` | `latest` | |
+| `FRAMEWORK_SCHEDULER_VERSION` | tag of the started image, else `latest` | |
 
 ### Plan items
 

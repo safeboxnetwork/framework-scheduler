@@ -88,7 +88,9 @@ The following environment variables can be set to configure the Framework Schedu
 | `FRAMEWORK_SCHEDULER_NAME` | `framework-scheduler` | Container name for the Framework Scheduler. |
 | `FRAMEWORK_SCHEDULER_NETWORK` | `framework-network` | Docker network name used by Safebox services. |
 | `FRAMEWORK_SCHEDULER_NETWORK_SUBNET` | `172.19.255.0/24` | Subnet CIDR for the Safebox Docker network. |
-| `FRAMEWORK_SCHEDULER_VERSION` | `latest` | Version tag for the Framework Scheduler image. |
+| `FRAMEWORK_SCHEDULER_VERSION` | tag of the started image, else `latest` | Version tag for the Framework Scheduler image. |
+| `NETWORK_GO_IMAGE` | `network-go` | Image name of the network-go container, below `DOCKER_REGISTRY_URL`. |
+| `NETWORK_GO_VERSION` | `GLOBAL_VERSION` | Version tag for the network-go image. A running network-go with another image is replaced at start. |
 | `RUN_FORCE` | `false` | Forces creation of the Docker network even if the desired subnet is unavailable. |
 
 #### Web Interface & Redis

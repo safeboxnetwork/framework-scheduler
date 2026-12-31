@@ -56,6 +56,16 @@ FRAMEWORK_SCHEDULER_NETWORK=${FRAMEWORK_SCHEDULER_NETWORK:-framework-network}
 add_env FRAMEWORK_SCHEDULER_NETWORK "$FRAMEWORK_SCHEDULER_NETWORK"
 FRAMEWORK_SCHEDULER_NETWORK_SUBNET=${FRAMEWORK_SCHEDULER_NETWORK_SUBNET:-"172.19.255.0/24"}
 add_env FRAMEWORK_SCHEDULER_NETWORK_SUBNET "$FRAMEWORK_SCHEDULER_NETWORK_SUBNET"
+# Without FRAMEWORK_SCHEDULER_VERSION the version given to "docker run" stays:
+# the tag of this container's image, if that is the configured image.
+own_image_version() {
+    local IMAGE="$(container_get $HOSTNAME .Config.Image)"
+    case "$IMAGE" in
+    *@*) ;;
+    "$DOCKER_REGISTRY_URL/$FRAMEWORK_SCHEDULER_IMAGE:"*) echo "${IMAGE##*:}" ;;
+    esac
+}
+FRAMEWORK_SCHEDULER_VERSION=${FRAMEWORK_SCHEDULER_VERSION:-$(own_image_version)}
 FRAMEWORK_SCHEDULER_VERSION=${FRAMEWORK_SCHEDULER_VERSION:-latest}
 add_env FRAMEWORK_SCHEDULER_VERSION "$FRAMEWORK_SCHEDULER_VERSION"
 RUN_FORCE=${RUN_FORCE:-false}
@@ -1019,6 +1029,18 @@ upgrade_network_go() {
     ensure_network_go
 }
 
+# At start the configured image also replaces a network-go which already runs.
+start_network_go() {
+
+    local CURRENT="$(container_get $NETWORK_GO_NAME '.Config.Image // empty')"
+    if [ -n "$CURRENT" ] && [ "$CURRENT" != "$DOCKER_REGISTRY_URL/$NETWORK_GO_IMAGE:$NETWORK_GO_VERSION" ]; then
+        echo "Replacing $NETWORK_GO_NAME, which runs $CURRENT"
+        upgrade_network_go
+    else
+        ensure_network_go
+    fi
+}
+
 check_update() {
 
     local IMAGE="$1"
@@ -1788,7 +1810,7 @@ if [ "$DF" != "1" ]; then
     create_framework_json
 fi
 
-ensure_network_go
+start_network_go
 
 WS=$(container_list 0 .name | grep -o webserver)
 
