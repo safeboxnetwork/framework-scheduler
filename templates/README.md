@@ -65,6 +65,7 @@ A field of the template takes, in this order:
 | `VOLUMES` | `"/source:/destination:ro"`, a list, or the service file form |
 | `ENVS` | `{"NAME": "value"}` |
 | `NETWORK_POLICY` | firewall rules: `[{"FROM": [..], "TO": [..], "PORT": 80, "PROTO": "tcp"}]` |
+| `DOMAINS` | published names: `[{"DOMAIN": "cloud.example.org", "PORT": 80}]` |
 | `EXTRA` | `docker run` options; setting it replaces the default `--restart=always` and log labels |
 | `MEMORY`, `UPDATE`, `CMD`, `ENTRYPOINT`, `ENV_FILES`, `DEPEND`, `PRE_START`, `POST_START` | as in a service file |
 | `CONTAINERS` | several containers: a list of variables for each, on top of the common ones |
@@ -82,7 +83,23 @@ a folder.
 ## Running the task again
 
 The service file is stored again. The containers are recreated only if the
-service file or one of its `FILES` changed, or if one of them is not running.
+service file or one of its `FILES` changed, or if one of them is not running. A
+change of `NETWORK_POLICY` or `DOMAINS` alone recreates nothing.
+
+## Rules and domains
+
+Every service file holds both arrays. The scheduler turns them into rules of
+`networks.json` and route files of Traefik; see section 7 of
+`DEVELOPER_PLAN.md`. A published container needs a `SELECTOR`, a domain and a
+rule which lets the proxy reach it:
+
+```json
+{
+  "SELECTOR": "nextcloud",
+  "NETWORK_POLICY": [{"FROM": ["central-proxy"], "TO": ["nextcloud"], "PORT": 80, "PROTO": "tcp"}],
+  "DOMAINS": [{"DOMAIN": "cloud.example.org", "PORT": 80}]
+}
+```
 
 The variables are not stored, only the result. Send all of them again to change
 a service.

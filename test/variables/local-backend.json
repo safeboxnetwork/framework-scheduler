@@ -3,5 +3,24 @@
   "SYSTEM": true,
   "SELECTOR": "local-backend",
   "NETWORK": "central-proxy",
-  "MEMORY": "64M"
+  "MEMORY": "64M",
+  "NETWORK_POLICY": [
+    {
+      "FROM": [
+        "central-proxy"
+      ],
+      "TO": [
+        "local-backend"
+      ],
+      "PORT": 80,
+      "PROTO": "tcp"
+    }
+  ],
+  "DOMAINS": [
+    {
+      "DOMAIN": "diag.safebox.local",
+      "PORT": 80,
+      "HTTPS": false
+    }
+  ]
 }

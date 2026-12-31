@@ -77,6 +77,12 @@ add_env NETWORK_GO_IMAGE "$NETWORK_GO_IMAGE"
 NETWORK_GO_VERSION=${NETWORK_GO_VERSION:-${GLOBAL_VERSION:-latest}}
 add_env NETWORK_GO_VERSION "$NETWORK_GO_VERSION"
 
+# the reverse proxy which publishes the DOMAINS of the service files
+PROXY_NAME=${PROXY_NAME:-central-proxy}
+add_env PROXY_NAME "$PROXY_NAME"
+PROXY_DOMAINS_DIR=${PROXY_DOMAINS_DIR:-/etc/user/config/central-proxy/domains}
+add_env PROXY_DOMAINS_DIR "$PROXY_DOMAINS_DIR"
+
 WEB_SERVER=${WEB_SERVER:-webserver}
 add_env WEB_SERVER "$WEB_SERVER"
 WEB_IMAGE=${WEB_IMAGE:-web-installer}
@@ -911,6 +917,7 @@ create_framework_json() {
       "NETWORK": "host",
       "EXTRA": "--pid host --cap-add NET_ADMIN --cap-add SYS_ADMIN --cap-add SYS_PTRACE --label logging=promtail_user --label logging_jobname=containers --restart=unless-stopped",
       "PRE_START": [], "DEPEND": [], "CMD": "",
+      "NETWORK_POLICY": [], "DOMAINS": [],
       "ENVS": [
         { "NETWORKS_CONFIG_PATH": "/etc/user/config/networks.json" },
         { "HOSTS_FILE_PATH": "/etc/system/data/dns/hosts.local" },
@@ -940,6 +947,7 @@ create_framework_json() {
       "NETWORK": "'$FRAMEWORK_SCHEDULER_NETWORK'",
       '$ADDITIONAL',
       "ENVS": '"$SCHEDULER_ENV"',
+      "NETWORK_POLICY": [], "DOMAINS": [],
       '$ENTRYPOINT'
       "VOLUMES":[
         { "SOURCE": "SHARED",
@@ -984,6 +992,10 @@ create_framework_json() {
       "MEMORY": "128M",
       "NETWORK": "'$FRAMEWORK_SCHEDULER_NETWORK'",
       '$ADDITIONAL',
+      "NETWORK_POLICY": [
+        { "FROM": ["'$PROXY_NAME'"], "TO": ["'$WEB_SERVER'"], "PORT": 8080, "PROTO": "tcp" }
+      ],
+      "DOMAINS": [],
       "PORTS":[
         { "SOURCE": "'$WEBSERVER_PORT'",
           "DEST": "8080",
@@ -1809,6 +1821,9 @@ if [ "$DF" != "1" ]; then
     create_user_json
     create_framework_json
 fi
+
+# NETWORK_POLICY and DOMAINS of the service files which are already there
+sh /scripts/network-policy.sh sync
 
 start_network_go
 

@@ -288,3 +288,104 @@ a non-root container. The `:latest` images are still there for going back, the
 previous configuration is in `/root/safebox-go/backup/config-before-go.tgz` and the
 sources are in `/root/safebox-go`. The `go` tags exist only on that server, so the
 `PULL ERROR` lines in the log are expected.
+
+---
+
+## 7. `NETWORK_POLICY` and `DOMAINS` in service files (2026-12-31)
+
+Every service file declares, for each container, what may reach it
+(`NETWORK_POLICY`) and under which domains it is published (`DOMAINS`). The
+framework-scheduler processes both before the containers start. This replaces
+the statement of `proxy-scheduler/TRAEFIK_MIGRATION.md` that the scheduler
+generates no proxy configuration; the rest of that guide still applies.
+
+### Format
+
+```json
+{
+  "main": { "SERVICE_NAME": "nextcloud" },
+  "containers": [
+    {
+      "NAME": "nextcloud", "SELECTOR": "nextcloud", "NETWORK": "nextcloud-net",
+      "NETWORK_POLICY": [
+        { "FROM": ["central-proxy"], "TO": ["nextcloud"], "PORT": 80, "PROTO": "tcp" }
+      ],
+      "DOMAINS": [
+        { "DOMAIN": "cloud.example.org", "ALIASES": [], "PORT": 80 }
+      ]
+    }
+  ]
+}
+```
+
+`NETWORK_POLICY` is as `service-exec` reads it: `FROM`, `TO` (default: the
+`SELECTOR`), `PORT` or `PORTS`, `PROTO`, `IFACE`, `NAT`. Publishing a domain
+opens nothing by itself: the container declares the rule which lets the proxy
+reach it, and a domain without one is reported.
+
+| `DOMAINS[]` field | Default | Meaning |
+|---|---|---|
+| `DOMAIN` | required | host name; also the name of the route file |
+| `ALIASES` | `[]` | further host names |
+| `PORT` | `80` | port of the container |
+| `HOST` | the `SELECTOR` | name under which the proxy reaches it |
+| `PATH` | none | only requests below this path |
+| `HTTPS` | `true` | `false`: plain HTTP only; else HTTP is redirected |
+| `CERT_RESOLVER` | `letsencrypt` | resolver of `traefik.yml`; `""`: default certificate |
+| `ALLOWED_NETWORK` | `[]` | networks allowed to connect |
+| `BASIC_AUTH` | none | list of `"user:password-hash"` |
+
+### Processing
+
+`scripts/scheduler/network-policy.sh` does it. The wrapper `service-exec.sh`
+calls it, so it covers every start and stop by the scheduler, `install.sh` and
+the `create_service` task. At its start the scheduler also processes all service
+files which are already there.
+
+- **`networks.json`:** the rules get the `origin` `scheduler:<file>`.
+  `service-exec` records the rules of a started container too; these copies are
+  dropped. Rules written by hand or by firewall files stay. The file is locked as
+  `service-exec` locks it.
+- **Traefik:** one file per domain in `PROXY_DOMAINS_DIR`, with a first line
+  naming the service file. The proxy watches the folder, so it is not
+  restarted. A file written by hand, or a domain of another service file, is not
+  overwritten.
+- **Removal:** `stop force dns-remove` removes the rules and route files of the
+  service. At start, those of service files which are gone are removed.
+- **Changes:** if only `DOMAINS` or `NETWORK_POLICY` of a `create_service` task
+  changed, the containers are not recreated.
+- **Errors:** an invalid entry is not published. The warning is in the log and in
+  the answer of the task.
+
+| Setting | Default |
+|---|---|
+| `PROXY_NAME` | `central-proxy` |
+| `PROXY_DOMAINS_DIR` | `/etc/user/config/central-proxy/domains` |
+
+The guide places the Traefik configuration in `/etc/user/config/traefik`; the
+`central-proxy` service of `test/variables` uses the folder above.
+
+### Status
+
+| Item | Status |
+|---|---|
+| Processing of both arrays | done |
+| `templates/service.json`, `service-framework.json` hold both arrays | done; the web page has the rule for the proxy and no domain |
+| Remote access domain of the web page as `DOMAINS` | open; still `firewall-safebox` and `domain-safebox` of the old proxy |
+| `NETWORK_POLICY` and `DOMAINS` in the application templates (`safebox-apps`) | open; they still ship `domain-*.json` and `firewall-*.json` |
+| `install` deploys the system services, `central-proxy` included | open |
+| Removal of `proxy-scheduler` and `letsencrypt` | open |
+
+### Limits
+
+- The proxy resolves a container by its `SELECTOR` through `core-dns`, which has
+  to run.
+- Behind the local load balancer `ALLOWED_NETWORK` sees the balancer's address,
+  unless `traefik.yml` trusts it (`forwardedHeaders` for HTTP, PROXY protocol for
+  HTTPS).
+- Paths of one domain have to be declared by one service file. Wildcard domains
+  are not supported.
+- The route of a stopped service stays; the proxy answers with an error.
+- Services started by `cron` jobs run through the shell `setup` image, which does
+  not process the declarations.
+

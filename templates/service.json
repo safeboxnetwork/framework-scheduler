@@ -22,6 +22,7 @@
             "ENTRYPOINT": "${ENTRYPOINT}",
             "CMD": "${CMD}",
             "NETWORK_POLICY": "${NETWORK_POLICY}",
+            "DOMAINS": "${DOMAINS}",
             "DEPEND": "${DEPEND}",
             "PRE_START": "${PRE_START}",
             "POST_START": "${POST_START}"

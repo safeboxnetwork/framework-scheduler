@@ -77,6 +77,15 @@ is_running() { d docker ps --filter status=running --format '{{.Names}}' | grep 
 file() { sx jq -e "$2" "/etc/user/config/services/$1.json"; }
 serves() { d curl -s -m 5 -H "Host: $1" http://127.0.0.1/ | grep -q "$2"; }
 serves_tls() { d curl -sk -m 5 --resolve "$1:443:127.0.0.1" "https://$1/" | grep -q "$2"; }
+status_of() { d curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve "$1:443:127.0.0.1" --resolve "$1:80:127.0.0.1" "$2://$1/"; }
+answers() { [ "$(status_of "$1" "$2")" = "$3" ]; }
+rules() { sx jq -e "$1" /etc/user/config/networks.json; }
+route() { sx cat "/etc/user/config/central-proxy/domains/$1.yml"; }
+unreachable() { ! serves_tls "$1" "$2"; }
+# no certificate authority is contacted from a test
+proxy_variables() {
+	variables central-proxy | sed 's#"storage": "/acme/acme.json",#&"caServer": "https://127.0.0.1:1/directory",#'
+}
 ssh_answers() { d sh -c "echo | nc -w 3 127.0.0.1 $1" | grep -q SSH-2.0; }
 variables() { cat "$ROOT/test/variables/$1.json"; }
 
@@ -188,18 +197,33 @@ check "the job is in the crontab" sx grep -q /opt/cron/ran /etc/user/data/cron/c
 snapshot
 
 step application "deploy an application behind the proxy"
-app='{"IMAGE":"busybox:stable","SELECTOR":"demoapp","NETWORK":"demoapp-net","DNS":["coredns"],
-"ENTRYPOINT":"sh -c","CMD":"mkdir -p /www && echo this-is-demoapp > /www/index.html && httpd -f -p 80 -h /www"}'
+# application NAME DOMAIN - variables of an application which publishes itself
+application() {
+	cat <<JSON
+{"IMAGE":"busybox:stable","SELECTOR":"$1","NETWORK":"$1-net","DNS":["coredns"],
+"ENTRYPOINT":"sh -c","CMD":"mkdir -p /www && echo this-is-$1 > /www/index.html && httpd -f -p 80 -h /www",
+"NETWORK_POLICY":[{"FROM":["central-proxy"],"TO":["$1"],"PORT":80,"PROTO":"tcp"}],
+"DOMAINS":[{"DOMAIN":"$2","PORT":80,"CERT_RESOLVER":""}]}
+JSON
+}
+app=$(application demoapp demo.test)
 service demoapp deploy "$app"
 check "the task succeeds" succeeded
 check "demoapp runs" is_running demoapp
+check "its service file holds both arrays" file demoapp '.containers[0] | (.NETWORK_POLICY | length) == 1 and (.DOMAINS | length) == 1'
+check "its rule is in networks.json before the proxy exists" rules 'any(.policies[]; .origin == "scheduler:demoapp" and .from == "central-proxy" and .to == "demoapp" and .port == 80)'
+check "its route file is written" sh -c "docker exec $NAME docker exec $(scheduler) head -1 /etc/user/config/central-proxy/domains/demo.test.yml | grep -q '^# framework-scheduler: demoapp'"
 snapshot
 
 for s in central-proxy local-backend local-loadbalancer backup-client-alice; do
 	step "$s" "deploy $s"
 	v=$s
 	[ "$s" = backup-client-alice ] && v=backup-client
-	service "$s" deploy "$(variables "$v")"
+	if [ "$s" = central-proxy ]; then
+		service "$s" deploy "$(proxy_variables)"
+	else
+		service "$s" deploy "$(variables "$v")"
+	fi
 	check "the task succeeds" succeeded
 	check "$s runs" is_running "$s"
 	check "the service file is stored" file "$s" '.containers | length == 1'
@@ -208,8 +232,12 @@ done
 
 step access "the services work together"
 check "HTTPS reaches the application through load balancer and proxy" wait_for 60 serves_tls demo.test this-is-demoapp
+check "HTTP is redirected to HTTPS" answers demo.test http 301
 check "the diagnostic backend answers" wait_for 30 serves diag.safebox.local '<html'
-check "the firewall rule of the service file is applied" sx jq -e '.policies[] | select(.from == "central-proxy" and .to == "demoapp")' /etc/user/config/networks.json
+check "no rule is recorded twice" rules '[.policies[] | [.from, .to, .port, .proto]] | length == (unique | length)'
+check "the framework file declares the rule of the web page" file service-framework 'all(.containers[]; has("NETWORK_POLICY") and has("DOMAINS"))'
+check "which is in networks.json" rules 'any(.policies[]; .origin == "scheduler:service-framework" and .from == "central-proxy" and .to == "webserver" and .port == 8080)'
+check "every system service file holds both arrays" sx sh -c 'for f in core-dns cron central-proxy local-backend local-loadbalancer backup-client-alice; do jq -e "all(.containers[]; has(\"NETWORK_POLICY\") and has(\"DOMAINS\"))" /etc/user/config/services/$f.json || exit 1; done'
 check "the application resolves names through core-dns" d docker exec "$(name_of demoapp)" nslookup central-proxy.central-proxy.svc.cluster.local
 check "the backup target answers SSH" wait_for 60 ssh_answers 20022
 snapshot
@@ -234,7 +262,7 @@ snapshot
 
 step unchanged "deploy the same again"
 before=$(id_of central-proxy)
-service central-proxy redeploy "$(variables central-proxy)"
+service central-proxy redeploy "$(proxy_variables)"
 check "the task succeeds" succeeded
 check "it is reported unchanged" message_has "unchanged and running"
 check "the container stays" test "$before" = "$(id_of central-proxy)"
@@ -250,19 +278,58 @@ check "the proxy still reaches it" wait_for 30 serves diag.safebox.local '<html'
 snapshot
 
 step new-route "publish a second application"
-second=$(echo "$app" | sed 's/demoapp/otherapp/g')
+proxy_before=$(id_of central-proxy)
+second=$(application otherapp other.test)
 service otherapp deploy "$second"
 check "otherapp is deployed" succeeded
-# the same variables, with one more route and its rule
-proxy=$(variables central-proxy | docker exec -i "$NAME" docker exec -i "$(scheduler)" jq '
-	.NETWORK_POLICY += [{FROM: ["central-proxy"], TO: ["otherapp"], PORT: 80, PROTO: "tcp"}]
-	| .FILES += [{PATH: "/etc/user/config/central-proxy/domains/other.test.yml", CONTENT: {http: {
-	    routers: {other: {entryPoints: ["https"], rule: "Host(`other.test`)", service: "other", tls: {}}},
-	    services: {other: {loadBalancer: {servers: [{url: "http://otherapp:80"}]}}}}}}]')
-service central-proxy redeploy "$proxy"
-check "the task succeeds" succeeded
 check "the new domain is served" wait_for 60 serves_tls other.test this-is-otherapp
 check "the first one still is" wait_for 30 serves_tls demo.test this-is-demoapp
+check "the proxy was not restarted" test "$proxy_before" = "$(id_of central-proxy)"
+snapshot
+
+step domains-only "change the domains of a running application"
+before=$(id_of otherapp)
+more=$(echo "$second" | sed 's#"CERT_RESOLVER":""}]#"CERT_RESOLVER":"","ALIASES":["alias.test"]},{"DOMAIN":"closed.test","CERT_RESOLVER":"","ALLOWED_NETWORK":["10.9.9.0/24"]},{"DOMAIN":"login.test","CERT_RESOLVER":"","BASIC_AUTH":["admin:$apr1$H6uskkkW$IgXLP6ewTrSuBkTrqE8wj/"]},{"DOMAIN":"acme.test"}]#')
+service otherapp redeploy "$more"
+check "the task succeeds" succeeded
+check "the container stays" test "$before" = "$(id_of otherapp)"
+check "the alias is served" wait_for 30 serves_tls alias.test this-is-otherapp
+check "an allow list refuses other clients" wait_for 30 answers closed.test https 403
+check "basic auth asks for a password" wait_for 30 answers login.test https 401
+check "a domain without CERT_RESOLVER uses letsencrypt" sh -c "docker exec $NAME docker exec $(scheduler) grep -q '\"certResolver\": \"letsencrypt\"' /etc/user/config/central-proxy/domains/acme.test.yml"
+service otherapp redeploy "$second"
+check "removed domains lose their files" sx sh -c '! ls /etc/user/config/central-proxy/domains | grep -qE "closed|login|acme"'
+check "and are not served" wait_for 30 answers closed.test https 404
+snapshot
+
+step rule-removed "take away the rule of a running application"
+closed=$(echo "$second" | sed 's#^"NETWORK_POLICY":.*#"NETWORK_POLICY":[],#')
+service otherapp redeploy "$closed"
+check "the task succeeds" succeeded
+check "the missing rule is reported" message_has "no NETWORK_POLICY lets central-proxy reach otherapp:80"
+check "no rule of otherapp is left" rules 'all(.policies[]; (.to != "otherapp") or .from != "central-proxy")'
+check "the container stays" test "$before" = "$(id_of otherapp)"
+check "the proxy cannot reach it any more" wait_for 30 unreachable other.test this-is-otherapp
+service otherapp redeploy "$second"
+check "with the rule it is served again" wait_for 60 serves_tls other.test this-is-otherapp
+snapshot
+
+step refused "declarations which are not accepted"
+thief=$(application thief demo.test)
+service thief deploy "$thief"
+check "the domain of another service is not taken over" message_has "demo.test is not changed"
+check "it still serves its owner" wait_for 30 serves_tls demo.test this-is-demoapp
+service thief redeploy "$(echo "$thief" | sed 's#demo.test","PORT":80#bad.test","ALLOWED_NETWORK":["anywhere"],"PORT":80#')"
+check "an invalid entry is not published" message_has "invalid ALLOWED_NETWORK"
+sx sh -c '! test -e /etc/user/config/central-proxy/domains/bad.test.yml' && ok "no file is written for it" || bad "no file is written for it"
+service thief uninstall
+check "removing it keeps the domain of the other" route demo.test
+# a route written by hand, and what a service file which is gone left behind
+route_json='{"http":{"services":{"manual":{"loadBalancer":{"servers":[{"url":"http://safebox-webserver:8080"}]}}}}}'
+echo "$route_json" | docker exec -i "$NAME" docker exec -i "$(scheduler)" sh -c 'cat > /etc/user/config/central-proxy/domains/manual.test.yml'
+printf '# framework-scheduler: ghost\n%s\n' "$(echo "$route_json" | sed 's/manual/ghost/')" |
+	docker exec -i "$NAME" docker exec -i "$(scheduler)" sh -c 'cat > /etc/user/config/central-proxy/domains/ghost.test.yml'
+sx sh -c 'f=/etc/user/config/networks.json; jq ".policies += [{from: \"central-proxy\", to: \"ghost\", port: 80, proto: \"tcp\", origin: \"scheduler:ghost\"}]" $f > $f.test && mv $f.test $f'
 snapshot
 
 step stopped "a stopped service is deployed again"
@@ -293,6 +360,9 @@ for s in network-go core_dns cron central-proxy local-backend local-loadbalancer
 	check "$s is back" wait_for 120 is_running "$s"
 done
 check "HTTPS works after the restart" wait_for 90 serves_tls demo.test this-is-demoapp
+check "what belongs to no service file is removed at start" sx sh -c '! test -e /etc/user/config/central-proxy/domains/ghost.test.yml'
+check "also its rule" rules 'all(.policies[]; .origin != "scheduler:ghost")'
+check "a file written by hand stays" route manual.test
 ask system
 check "the status still lists the services" listed system central-proxy
 snapshot
@@ -336,7 +406,8 @@ ask system
 decode_status system
 check "only the framework is listed" sx jq -e '.INSTALLED_SERVICES | keys == ["framework"]' /var/tmp/shared/output/system.json
 check "no address of a removed service is left" sh -c "! docker exec $NAME docker exec $(scheduler) grep -qE ' (coredns|central-proxy|local-backend|local-loadbalancer|demoapp|otherapp)( |\$)' /etc/system/data/dns/hosts.local"
-check "no rule is left" sx jq -e '(.policies // []) | length == 0' /etc/user/config/networks.json
+check "only the rule of the framework is left" rules 'all(.policies[]; .origin == "scheduler:service-framework")'
+check "only the file written by hand is left" sx sh -c 'test "$(ls /etc/user/config/central-proxy/domains)" = manual.test.yml'
 check "the data of the backup is kept" sx test -d /etc/user/data/backup/clients/alice/ssh
 snapshot
 d docker logs "$(scheduler)" >"$LOG_DIR/scheduler-full.log" 2>&1

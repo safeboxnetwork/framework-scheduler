@@ -16,6 +16,7 @@
 TEMPLATE_DIR=${TEMPLATE_DIR:-/templates}
 SERVICE_DIR=${SERVICE_DIR:-/etc/user/config/services}
 SERVICE_EXEC=${SERVICE_EXEC:-/scripts/service-exec.sh}
+NETWORK_POLICY=${NETWORK_POLICY:-/scripts/network-policy.sh}
 . "${DOCKER_API:-/scripts/docker-api.sh}"
 
 die() {
@@ -74,7 +75,8 @@ def mount:
 def short_forms:
   if .PORTS then .PORTS |= (listed | map(port)) else . end
   | if .VOLUMES then .VOLUMES |= (listed | map(mount)) else . end
-  | if (.ENVS | type) == "object" then .ENVS |= (to_entries | map({NAME: .key, VALUE: .value})) else . end;
+  | if (.ENVS | type) == "object" then .ENVS |= (to_entries | map({NAME: .key, VALUE: .value})) else . end
+  | .NETWORK_POLICY //= [] | .DOMAINS //= [];
 
 .template as $t
 | (.vars | .SERVICE_NAME //= $name) as $vars
@@ -195,13 +197,19 @@ jq -n --arg name "$NAME" --slurpfile t "$TEMPLATE" --slurpfile v "$WORK/vars" '{
     jq --arg name "$NAME" "$RENDER" >"$WORK/rendered" || die "cannot create $NAME from $TEMPLATE_NAME"
 
 CHANGED=false
+RULES_ONLY=false
 write_files
 jq .service "$WORK/rendered" >"$WORK/service"
 create_mount_sources
 
 FILE="$SERVICE_DIR/$NAME.json"
 mkdir -p "$SERVICE_DIR"
+# new domains or rules alone need no restart of the containers
+container_part() { jq -cS 'del(.containers[].NETWORK_POLICY, .containers[].DOMAINS)' "$1" 2>/dev/null; }
 if ! cmp -s "$WORK/service" "$FILE"; then
+    if [ "$CHANGED" != "true" ] && [ -f "$FILE" ] && [ "$(container_part "$FILE")" = "$(container_part "$WORK/service")" ]; then
+        RULES_ONLY=true
+    fi
     cp "$WORK/service" "$FILE.new" && mv "$FILE.new" "$FILE" || die "cannot store $FILE"
     echo "stored $FILE"
     CHANGED=true
@@ -211,6 +219,11 @@ case "$(containers_state "$FILE")" in
 none) ACTION=start ;;
 incomplete) ACTION=restart ;;
 running)
+    if [ "$RULES_ONLY" = "true" ]; then
+        echo "only the domains or rules of $NAME changed, its containers stay"
+        sh "$NETWORK_POLICY" apply "$NAME"
+        exit 0
+    fi
     if [ "$CHANGED" != "true" ]; then
         echo "$NAME is unchanged and running"
         exit 0
