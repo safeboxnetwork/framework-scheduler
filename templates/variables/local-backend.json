@@ -2,7 +2,7 @@
   "IMAGE": "${DOCKER_REGISTRY_URL}/local-backend:${GLOBAL_VERSION}",
   "SYSTEM": true,
   "SELECTOR": "local-backend",
-  "NETWORK": "central-proxy",
+  "NETWORK": "local-backend",
   "MEMORY": "64M",
   "NETWORK_POLICY": [
     {
@@ -19,6 +19,11 @@
   "DOMAINS": [
     {
       "DOMAIN": "diag.safebox.local",
+      "PORT": 80,
+      "HTTPS": true
+    },
+    {
+      "DOMAIN": "localhost",
       "PORT": 80,
       "HTTPS": false
     }

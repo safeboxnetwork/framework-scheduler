@@ -2,8 +2,46 @@
   "IMAGE": "${DOCKER_REGISTRY_URL}/local-proxy:${GLOBAL_VERSION}",
   "SYSTEM": true,
   "SELECTOR": "local-loadbalancer",
-  "NETWORK": "central-proxy",
+  "NETWORK": "local-loadbalancer",
+  "DNS": [
+    "coredns"
+  ],
   "MEMORY": "64M",
+  "NETWORK_POLICY": [
+    {
+      "FROM": [
+        "local-loadbalancer"
+      ],
+      "TO": [
+        "central-proxy"
+      ],
+      "PORTS": [
+        8080,
+        8443
+      ],
+      "PROTO": "tcp"
+    },
+    {
+      "FROM": [
+        "local-loadbalancer"
+      ],
+      "TO": [
+        "coredns"
+      ],
+      "PORT": 53,
+      "PROTO": "udp"
+    },
+    {
+      "FROM": [
+        "local-loadbalancer"
+      ],
+      "TO": [
+        "coredns"
+      ],
+      "PORT": 53,
+      "PROTO": "tcp"
+    }
+  ],
   "PORTS": [
     "80:80",
     "443:443"

@@ -235,6 +235,13 @@ step access "the services work together"
 check "HTTPS reaches the application through load balancer and proxy" wait_for 60 serves_tls demo.test this-is-demoapp
 check "HTTP is redirected to HTTPS" answers demo.test http 301
 check "the diagnostic backend answers" wait_for 30 serves diag.safebox.local '<html'
+check "also as localhost" wait_for 30 serves localhost '<html'
+# on_network CONTAINER NETWORK - it is on that network and on no other
+on_network() { test "$(d docker inspect -f '{{range $n, $v := .NetworkSettings.Networks}}{{$n}} {{end}}' "$(name_of "$1")")" = "$2 "; }
+for s in central-proxy local-backend local-loadbalancer; do
+	check "$s has a network of its own" on_network "$s" "$s"
+done
+check "the proxy believes the load balancer" sh -c "! docker exec $NAME docker logs central-proxy 2>&1 | grep -q '^172[.]18[.]200[.]1 .*demo[.]test'"
 check "no rule is recorded twice" rules '[.policies[] | [.from, .to, .port, .proto]] | length == (unique | length)'
 check "the framework file declares the rule of the web page" file service-framework 'all(.containers[]; has("NETWORK_POLICY") and has("DOMAINS"))'
 check "which is in networks.json" rules 'any(.policies[]; .origin == "scheduler:service-framework" and .from == "central-proxy" and .to == "webserver" and .port == 8080)'

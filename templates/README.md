@@ -28,7 +28,7 @@ The variables, before encoding:
   "IMAGE": "${DOCKER_REGISTRY_URL}/local-backend:${GLOBAL_VERSION}",
   "SYSTEM": true,
   "SELECTOR": "local-backend",
-  "NETWORK": "central-proxy",
+  "NETWORK": "local-backend",
   "MEMORY": "64M"
 }
 ```
@@ -85,6 +85,15 @@ a folder.
 The service file is stored again. The containers are recreated only if the
 service file or one of its `FILES` changed, or if one of them is not running. A
 change of `NETWORK_POLICY` or `DOMAINS` alone recreates nothing.
+
+## Networks
+
+Every service has a network of its own: the one `NETWORK` names, or without it a
+new one called `<container>-<8 hex digits>`. What it needs from another one is a
+`NETWORK_POLICY` rule, and the names of containers elsewhere come from
+`core-dns`: a container which looks one up declares `"DNS": ["coredns"]`, so
+`core-dns` has to run first. A service which changes its `NETWORK` is removed and
+started again, with a new address.
 
 ## Rules and domains
 

@@ -409,9 +409,13 @@ With `traefik`:
 ### PROXY protocol
 
 Both entry points of `central-proxy` accept it (also connections without it), and
-`local-loadbalancer` sends it, so Traefik sees the address of the client. Trusted
-are the containers of the `central-proxy` network (`172.18.200.2`-`.255`), not its
-gateway, through which clients can arrive too. A frontend elsewhere, such as the
+`local-loadbalancer` sends it, so Traefik sees the address of the client. The load
+balancer is on a network of its own and traffic between networks is masqueraded,
+so its connections come from the gateway of the `central-proxy` network, which is
+trusted. Without `LOCAL_PROXY` the proxy publishes its ports itself and clients
+can arrive through the gateway, so `install` takes it off the list; whoever sets
+`PORTS` by hand has to do the same. Also trusted are the containers of the
+`central-proxy` network (`172.18.200.2`-`.255`). A frontend elsewhere, such as the
 VPN proxy client, has to be added to `trustedIPs` in
 `templates/variables/central-proxy.json`. This replaces the "no PROXY protocol"
 shape of `TRAEFIK_MIGRATION.md`.

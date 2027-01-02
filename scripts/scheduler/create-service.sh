@@ -204,6 +204,23 @@ create_mount_sources
 
 FILE="$SERVICE_DIR/$NAME.json"
 mkdir -p "$SERVICE_DIR"
+
+# A service which moves to another network is removed with the old file first:
+# else its old address stays in hosts.local and in networks.json, and network-go
+# connects the new container to the old network again.
+networks_of() { jq -cS '[.networks, [.containers[].NETWORK]]' "$1" 2>/dev/null; }
+if [ -f "$FILE" ] && [ "$(networks_of "$FILE")" != "$(networks_of "$WORK/service")" ]; then
+    echo "the network of $NAME changed, removing its containers and addresses"
+    "$SERVICE_EXEC" "$NAME.json" stop force dns-remove || die "cannot remove $NAME from its old network"
+fi
+
+# service-exec leaves out a DNS server it does not know, and across networks the
+# names are only known to it
+for SERVER in $(jq -r '.containers[].DNS // empty | if type == "array" then .[] else . end' "$WORK/service"); do
+    grep -qw -- "$SERVER" "${HOST_FILE:-/etc/system/data/dns/hosts.local}" 2>/dev/null ||
+        echo "WARNING: the DNS server $SERVER of $NAME is not running; deploy it (core-dns), then uninstall and deploy $NAME again"
+done
+
 # new domains or rules alone need no restart of the containers
 container_part() { jq -cS 'del(.containers[].NETWORK_POLICY, .containers[].DOMAINS)' "$1" 2>/dev/null; }
 if ! cmp -s "$WORK/service" "$FILE"; then

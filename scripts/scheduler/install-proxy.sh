@@ -44,14 +44,20 @@ fi
 
 deploy core-dns
 
-# without a load balancer the proxy itself listens on ports 80 and 443
+# Without a load balancer the proxy itself listens on ports 80 and 443. Clients
+# can then arrive through the gateway of its network, so a PROXY header from there
+# is not believed. With one, the gateway is where the load balancer's connections
+# come from: traffic between two networks is masqueraded.
 LOCAL=false
 wanted LOCAL_PROXY && LOCAL=true
 deploy central-proxy '
     .LETSENCRYPT_MAIL = $mail
     | if $mail == "" then del(.FILES[].CONTENT.certificatesResolvers?) else . end
     | if $ca != "" and $mail != "" then (.FILES[].CONTENT.certificatesResolvers? | values | .letsencrypt.acme.caServer) = $ca else . end
-    | if $local == "true" then . else .PORTS = ["80:8080", "443:8443"] end
+    | if $local == "true" then . else
+        .PORTS = ["80:8080", "443:8443"]
+        | (.FILES[].CONTENT.entryPoints? | values | .[].proxyProtocol.trustedIPs) -= ["172.18.200.1/32"]
+      end
 ' --arg mail "$MAIL" --arg ca "${ACME_CA_SERVER:-}" --arg local "$LOCAL"
 
 [ "$LOCAL" = "true" ] && deploy local-loadbalancer

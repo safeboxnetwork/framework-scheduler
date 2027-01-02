@@ -104,7 +104,7 @@ end
 
 # Input: all entries. Output: {errors, warnings, rules, files: {domain: {claims, config}}}
 ROUTES="$DEFS"'
-def is_name: test("^(\\*[.])?[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$");
+def is_name: . == "localhost" or test("^(\\*[.])?[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$");
 def truthy: . == true or (str | ascii_downcase) == "true";
 def is_url: test("^https?://[^` \t\n]+$");
 def bytes: capture("^(?<n>[0-9]+)(?<u>[KkMmGg]?)") | (.n | tonumber) * ({"": 1, k: 1024, m: 1048576, g: 1073741824}[.u | ascii_downcase]);
