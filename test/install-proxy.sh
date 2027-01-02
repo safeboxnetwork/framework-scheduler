@@ -98,6 +98,15 @@ d curl -sk -m 5 -o /dev/null --haproxy-clientip 9.9.9.9 --resolve admin.example.
 check "a PROXY header from there is not believed" sh -c "! docker exec $NAME docker logs central-proxy 2>&1 | grep -q '^9[.]9[.]9[.]9 '"
 check "the VPN gap is reported" sh -c "docker exec $NAME docker logs \$(docker exec $NAME docker ps --format '{{.Names}}' | grep '^framework-scheduler-' | head -1) 2>&1 | grep -q 'VPN proxy is not set up'"
 
+echo "== the web page signs in itself: the proxy does not ask too"
+sx sh -c 'cd /etc/user/config/services && cp -p service-framework.json /tmp/framework.json &&
+	jq "(.containers[] | select(.NAME == \"webserver\")).DOMAINS[0].BASIC_AUTH = true" /tmp/framework.json >service-framework.json &&
+	sh /scripts/network-policy.sh apply service-framework' >"$LOG.auth" 2>&1
+check "BASIC_AUTH on the web page is reported" grep -q 'admin.example.hu: BASIC_AUTH is left off' "$LOG.auth"
+check "its route asks for no password" sx sh -c '! grep -q basicAuth /etc/user/config/central-proxy/domains/admin.example.hu.yml'
+check "and the page answers without one" wait_for 30 sh -c "docker exec $NAME curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve admin.example.hu:443:127.0.0.1 https://admin.example.hu/ | grep -qE '^(200|302)$'"
+cat "$LOG.auth" >>"$LOG"
+
 echo "== settings: another domain, then none"
 # the settings form of the web page sends the login with the domain
 login='"USER_AUTH":"yes","AUTH_USERNAME":"zoli","AUTH_PASSWORD":"password"'

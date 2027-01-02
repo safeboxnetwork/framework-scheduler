@@ -124,6 +124,8 @@ def normalize:
     | ($e.ALLOWED_NETWORK | words) as $allow
     | ($e.BASIC_AUTH) as $auth
     | (if ($auth | type) == "array" then $auth elif ($auth | truthy) then $users else [] end) as $accounts
+    # the web page signs in the users of the password file itself
+    | (($users | length) > 0 and ($host == "safebox-webserver" or ($host | test("^" + $web + "(-[0-9a-f]{8})?$")))) as $own_login
     | ($e.REDIRECT | str) as $redirect | ($e.REDIRECT_HTTP | str) as $redirect_http
     | ($e.ERROR_PAGE | str | ltrimstr("http://")) as $error_page
     | ($e.MAX_BODY_SIZE | str) as $max
@@ -156,7 +158,8 @@ def normalize:
         strip: ($e.STRIP_PATH | truthy), target: ($target | rtrimstr("/")),
         https: (($e.HTTPS | str | ascii_downcase) != "false"),
         resolver: (if $e.CERT_RESOLVER == null then $resolver else $e.CERT_RESOLVER end),
-        allow: $allow, allow_read: ($e.ALLOW_READ | truthy), users: $accounts,
+        allow: $allow, allow_read: ($e.ALLOW_READ | truthy), users: (if $own_login then [] else $accounts end),
+        auth_left_off: ($own_login and ($accounts | length) > 0),
         redirect: $redirect, redirect_http: $redirect_http, error_page: $error_page,
         max: (if $max == "" or $max == "0" then 0 else ($max | bytes) end),
         debug: ($e.DEBUG | if . == null or . == "" then null else truthy end),
@@ -253,7 +256,9 @@ def target($host): if $host == "safebox-webserver" then $web else $host end;
 | { errors: [$all[] | select(.error != null) | .error],
     warnings: ([ $claims[] | . as $c | .refused[] | "\($c.domain)\($c.path) is not changed for \(.), it belongs to \($c.owner)" ]
       + [ $claims[].entry | select(.implied | not) | select(.port as $port | .policies | reachable($port) | not)
-          | "\(.domain): no NETWORK_POLICY lets \($proxy) reach \(.host):\(.port)" ]),
+          | "\(.domain): no NETWORK_POLICY lets \($proxy) reach \(.host):\(.port)" ]
+      + [ $claims[].entry | select(.auth_left_off)
+          | "\(.domain)\(.path): BASIC_AUTH is left off, the web page asks for the password itself" ]),
     rules: ([ $claims[].entry | select(.implied) | . as $e
         | ({name: $e.host, to: target($e.host), port: $e.port}, (if $e.http_port != "" then {name: $e.host, to: target($e.host), port: $e.http_port} else empty end))
         | {name, service_name: "domain", from: $proxy, to, port: (.port | tonumber), proto: "tcp", origin: "scheduler-domain:\($e.owner)"} ] | unique),

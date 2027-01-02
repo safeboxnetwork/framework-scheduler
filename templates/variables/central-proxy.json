@@ -44,6 +44,9 @@
     {
       "PATH": "/etc/user/config/central-proxy/traefik.yml",
       "CONTENT": {
+        "log": {
+          "level": "INFO"
+        },
         "accessLog": {},
         "ping": {
           "entryPoint": "http"

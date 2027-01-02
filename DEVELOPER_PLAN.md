@@ -429,7 +429,7 @@ shape of `TRAEFIK_MIGRATION.md`.
 | `MAX_BODY_SIZE` | `MAX_BODY_SIZE` | Traefik then buffers requests and responses |
 | `DEBUG` | `DEBUG` | access log of this domain |
 | `ALLOWED_NETWORK` | `ALLOWED_NETWORK`; `ALLOW_READ: true` leaves `GET`/`HEAD` open as before | |
-| `BASIC_AUTH: "TRUE"` | `BASIC_AUTH: true`, or a list of `user:hash` | `true` takes the users of the password file |
+| `BASIC_AUTH: "TRUE"` | `BASIC_AUTH: true`, or a list of `user:hash` | `true` takes the users of the password file. Left off on the web page's own domains while the password file has users: the page signs them in itself, so the browser would ask twice |
 | `ALTERNATE_LOCATION_PATH` | further entries with `PATH`, `STRIP_PATH`, `TARGET_PATH` | several service files may add paths |
 | haproxy TLS passthrough | `PASSTHROUGH: true`, `PROXY_PROTOCOL: true` | |
 
