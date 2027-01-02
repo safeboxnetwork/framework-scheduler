@@ -494,6 +494,14 @@ check "cron has run the job" wait_for 150 sx test -s /etc/user/data/cron/ran
 sx cat /etc/user/data/cron/ran >"$STEP/cron-ran.log" 2>&1
 snapshot
 
+step cron-request "a request of the cron container starts a service"
+d docker rm -f "$(name_of local-backend)" >/dev/null
+refute "local-backend is gone" is_running local-backend
+check "the request is placed" d docker exec "$(name_of cron)" service local-backend.json
+check "the scheduler starts the service" wait_for 120 is_running local-backend
+check "and reports it" wait_for 60 sx jq -e '.RESULT == "ok"' /var/tmp/shared/output/start_service:local-backend.json
+snapshot
+
 for s in backup-client-alice local-loadbalancer local-backend central-proxy otherapp demoapp cron core-dns; do
 	step "uninstall-$s" "uninstall $s"
 	container=$s

@@ -1,15 +1,11 @@
 {
   "IMAGE": "${DOCKER_REGISTRY_URL}/cron:${GLOBAL_VERSION}",
   "SYSTEM": true,
-  "NETWORK": "host",
+  "NETWORK": "cron",
   "MEMORY": "64M",
-  "ENVS": {
-    "DOCKER_REGISTRY_URL": "${DOCKER_REGISTRY_URL}",
-    "SETUP_VERSION": "${GLOBAL_VERSION}"
-  },
   "VOLUMES": [
-    "/etc/user/data/cron:/opt/cron",
-    "/var/run/docker.sock:/var/run/docker.sock"
+    "/var/tmp/shared:/var/tmp/shared",
+    "/etc/user/data/cron:/opt/cron"
   ],
   "FILES": [
     {

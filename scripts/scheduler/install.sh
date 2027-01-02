@@ -197,7 +197,7 @@ install_additionals_core() {
 
     if [ "$CRON" == "YES" ] || [ "$CRON" == "TRUE" ]; then
         cp -av /tmp/$CRON_REPO/*.json $SERVICE_DIR/
-        CRON_VOLUMES=$(jq -r '[.containers[].VOLUMES[].SOURCE | select(type == "string" and length > 0 and (test("\\.") | not) and (test("^\\s+$") | not))] | unique[]' "$SERVICE_DIR/cron.json")
+        CRON_VOLUMES=$(jq -r '[.containers[].VOLUMES[].SOURCE | select(type == "string" and length > 0 and (test("\\.") | not) and startswith("/"))] | unique[]' "$SERVICE_DIR/cron.json")
         for VOLUME in $CRON_VOLUMES; do
             mkdir -p "$VOLUME"
         done

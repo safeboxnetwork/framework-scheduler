@@ -403,7 +403,7 @@ create_backup_service () {
     "EXTRA": "--rm",
     "VOLUMES":[
         {
-        "SOURCE": "USER_DATA",
+        "SOURCE": "/etc/user/data",
         "DEST": "/etc/user/data/",
         "TYPE": "rw"
         }
@@ -420,17 +420,17 @@ create_backup_service () {
     "MEMORY": "64M",
     "VOLUMES":[
         {
-        "SOURCE": "USER_DATA",
+        "SOURCE": "/etc/user/data",
         "DEST": "/etc/user/data/",
         "TYPE": "ro"
         },
         {
-        "SOURCE": "USER_CONFIG",
+        "SOURCE": "/etc/user/config",
         "DEST": "/etc/user/config/",
         "TYPE": "ro"
         },
         {
-        "SOURCE": "USER_SECRET",
+        "SOURCE": "/etc/user/secret",
         "DEST": "/etc/user/secret/",
         "TYPE": "ro"
         },
@@ -572,7 +572,7 @@ backup_set_client() {
     "EXTRA": "--rm",
     "VOLUMES":[
         {
-        "SOURCE": "USER_DATA",
+        "SOURCE": "/etc/user/data",
         "DEST": "/etc/user/data/",
         "TYPE": "rw"
         }
@@ -986,9 +986,9 @@ create_framework_json() {
       "VOLUMES": [
         { "SOURCE": "/var/run/docker.sock", "DEST": "/var/run/docker.sock", "TYPE": "rw" },
         { "SOURCE": "/run", "DEST": "/run/host", "TYPE": "rw" },
-        { "SOURCE": "USER_CONFIG", "DEST": "/etc/user/config", "TYPE": "rw" },
-        { "SOURCE": "SYSTEM_DATA", "DEST": "/etc/system/data", "TYPE": "ro" },
-        { "SOURCE": "SYSTEM_LOG", "DEST": "/etc/system/log", "TYPE": "rw" }
+        { "SOURCE": "/etc/user/config", "DEST": "/etc/user/config", "TYPE": "rw" },
+        { "SOURCE": "/etc/system/data", "DEST": "/etc/system/data", "TYPE": "ro" },
+        { "SOURCE": "/etc/system/log", "DEST": "/etc/system/log", "TYPE": "rw" }
       ],
       "POST_START": []
     }'
@@ -1009,31 +1009,31 @@ create_framework_json() {
       "NETWORK_POLICY": [], "DOMAINS": [],
       '$ENTRYPOINT'
       "VOLUMES":[
-        { "SOURCE": "SHARED",
+        { "SOURCE": "/var/tmp/shared",
           "DEST": "'$SHARED'",
           "TYPE": "rw"
         },
-        { "SOURCE": "SYSTEM_DATA",
+        { "SOURCE": "/etc/system/data",
           "DEST": "/etc/system/data",
           "TYPE": "rw"
         },
-        { "SOURCE": "SYSTEM_CONFIG",
+        { "SOURCE": "/etc/system/config",
           "DEST": "/etc/system/config",
           "TYPE": "rw"
         },
-        { "SOURCE": "SYSTEM_LOG",
+        { "SOURCE": "/etc/system/log",
           "DEST": "/etc/system/log",
           "TYPE": "rw"
         },
-        { "SOURCE": "USER_DATA",
+        { "SOURCE": "/etc/user/data",
           "DEST": "/etc/user/data",
           "TYPE": "rw"
         },
-        { "SOURCE": "USER_CONFIG",
+        { "SOURCE": "/etc/user/config",
           "DEST": "/etc/user/config",
           "TYPE": "rw"
         },
-        { "SOURCE": "USER_SECRET",
+        { "SOURCE": "/etc/user/secret",
           "DEST": "/etc/user/secret",
           "TYPE": "rw"
         },
@@ -1062,7 +1062,7 @@ create_framework_json() {
         }
             ],
       "VOLUMES":[
-        { "SOURCE": "SHARED",
+        { "SOURCE": "/var/tmp/shared",
           "DEST": "'$SHARED'",
           "TYPE": "rw"
         }
@@ -1278,7 +1278,7 @@ execute_task() {
 
     # these tasks can record firewall rules
     case "$TASK_NAME" in
-    install | deployment | settings | backup | upgrade | save_vpn | request_letsencrypt | create_service)
+    install | deployment | settings | backup | upgrade | save_vpn | request_letsencrypt | create_service | start_service)
         ensure_network_go
         ;;
     esac
@@ -1838,6 +1838,31 @@ execute_task() {
         echo "$MESSAGE"
         JSON_TARGET=$(jq -n --arg date "$DATE" --arg name "$NEW_NAME" --arg result "$RESULT" --arg message "$MESSAGE" \
             '{DATE: $date, STATUS: "2", NAME: $name, RESULT: $result, MESSAGE: $message}' | base64 -w0)
+
+    elif [ "$TASK_NAME" == "start_service" ]; then
+        # from the cron container:
+        # {"NAME": "<file>", "ACTION": "start", "PAYLOAD": "<base64 of {SERVICE_FILE}>"}
+        # SERVICE_FILE: <file>[.json][.containers.<name>]
+        local SERVICE_FILE SERVICE_NAME
+        SERVICE_FILE=$(echo $B64_JSON | base64 -d | jq -r '.PAYLOAD // empty' | base64 -d 2>/dev/null |
+            jq -r '.SERVICE_FILE // empty | select(test("\\A[A-Za-z0-9_-]+(\\.json)?(\\.containers\\.[A-Za-z0-9_-]+)?\\z"))' 2>/dev/null)
+        SERVICE_NAME=${SERVICE_FILE%%.containers.*}
+        SERVICE_NAME=${SERVICE_NAME%.json}
+        if [ -n "$SERVICE_FILE" ] && [ -f "$SERVICE_DIR/$SERVICE_NAME.json" ]; then
+            JSON_TARGET=$(echo '{ "DATE": "'$DATE'", "STATUS": "1" }' | jq -r . | base64 -w0)
+            add_json_target
+            # in the background: a long job must not hold up the other tasks
+            (
+                RESULT="ok"
+                $service_exec "$SERVICE_FILE" start || RESULT="error"
+                JSON_TARGET=$(echo '{ "DATE": "'$DATE'", "STATUS": "2", "RESULT": "'$RESULT'" }' | jq -r . | base64 -w0)
+                add_json_target
+            ) &
+            JSON_TARGET=""
+        else
+            echo "ERROR: $TASK names no service file"
+            JSON_TARGET=$(echo '{ "DATE": "'$DATE'", "STATUS": "2", "RESULT": "error" }' | jq -r . | base64 -w0)
+        fi
     fi
 
 #    if [ "$TASK_NAME" != "check_vpn" ]; then

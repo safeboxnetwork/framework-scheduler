@@ -383,8 +383,8 @@ The guide places the Traefik configuration in `/etc/user/config/traefik`; the
 - `ALLOWED_NETWORK` sees the client's address when the frontend sends the PROXY
   protocol, as the local load balancer does (section 8).
 - The route of a stopped service stays; the proxy answers with an error.
-- Services started by `cron` jobs run through the shell `setup` image, which does
-  not process the declarations.
+- A `cron` job only places a `start_service` task, so what it starts goes through
+  the scheduler, which processes the declarations as well.
 
 
 ## 8. Traefik as the proxy (`PROXY_ENGINE=traefik`, 2026-12-31)
