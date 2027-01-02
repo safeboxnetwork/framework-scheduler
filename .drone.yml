@@ -50,7 +50,9 @@ steps:
       platforms:
         - linux/amd64
         - linux/arm64
-    when:  
+    when:
+      branch:
+        - main
       event:
         - push
   
